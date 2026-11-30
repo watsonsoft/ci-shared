@@ -26,7 +26,7 @@ pol=$(systemctl show "$unit" -p OOMPolicy --value 2>/dev/null)
   || bad "$unit must have OOMPolicy=continue, or an OOM kill stops the whole runner (got '$pol')"
 
 p=$(systemctl show user-2000.slice -p ManagedOOMMemoryPressure --value 2>/dev/null)
-[ "$p" = kill ] && ok "systemd-oomd kills on the slice's memory pressure (limit $(( $(systemctl show user-2000.slice -p ManagedOOMMemoryPressureLimit --value) * 100 / 4294967296 ))%)" \
+[ "$p" = kill ] && ok "systemd-oomd kills on the slice's memory pressure (limit $(( ($(systemctl show user-2000.slice -p ManagedOOMMemoryPressureLimit --value) * 100 + 2147483648) / 4294967296 ))%)" \
   || bad "user-2000.slice must have ManagedOOMMemoryPressure=kill (got '$p')"
 dur=$(systemd-analyze cat-config systemd/oomd.conf 2>/dev/null | sed -n 's/^DefaultMemoryPressureDurationSec=//p' | tail -1)
 ok "systemd-oomd's pressure duration: ${dur:-20s (the default)}"
