@@ -1,4 +1,4 @@
-# The runner picker: chooses where a repo's CI jobs run (ADR 0004 in the owner's pc-hardening repo).
+# The runner picker: chooses where a repo's CI jobs run (docs/adr/0001).
 #
 #   jobs:
 #     pick:
