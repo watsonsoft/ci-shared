@@ -21,21 +21,30 @@
 # on: then the first k keys get the pool, k being the idle pool runners, and the rest the fallback.
 # With overflow mode off every key goes to the pool, as the run does. Without --jobs the plan is {}.
 #
+# Probes (docs/adr/0003): a plan split under overflow mode on lists its pool keys, in order, as the
+# probes the workflow queues on the pool and recheck.sh watches; every other choice lists none, so a
+# fork pull request, a deploy or a forced choice never probes. The re-check's deadline is
+# --repo-probe-wait (the repo's CI_PROBE_WAIT_MINUTES) when given, else the settings file's
+# probe_wait_minutes, else 3; a value that isn't a whole number of minutes from 1 to 30 gives 3 and
+# says why.
+#
 # Usage:
 #   decide.sh --visibility public|private --fork true|false --deploy true|false
 #             (--runners FILE | --runners-error MESSAGE)
 #             [--settings FILE] [--repo-overflow on|off] [--repo-size LABEL] [--force pool|fallback]
-#             [--jobs "KEY ..."]
+#             [--jobs "KEY ..."] [--repo-probe-wait MINUTES]
 #
 # FILE is a response from GET /orgs/{org}/actions/runners. Pool runners carry the label home-wsl.
 # Prints GITHUB_OUTPUT lines: choice, runner (JSON for fromJSON), pool, fallback, reason, overflow,
-# fallback_size (the label and where it came from), plan (JSON: each key to its runner) and plan_why
-# (JSON: each key to why it goes there).
+# fallback_size (the label and where it came from), probe_wait_minutes and probe_wait_from (the
+# deadline and where it came from), plan (JSON: each key to its runner), plan_why (JSON: each key to
+# why it goes there) and probes (JSON: the keys to probe, in order).
 set -euo pipefail
 
 POOL_LABEL=home-wsl
 DEFAULT_SIZE=ubicloud-standard-2
-DEFAULT_PROBE_WAIT=3 MAX_PROBE_WAIT=30
+DEFAULT_PROBE_WAIT=3
+MINUTES='^0*([1-9]|[12][0-9]|30)$'  # the probe deadline: a whole number of minutes from 1 to 30
 UBICLOUD_LABEL='^ubicloud-[a-z0-9]+(-[a-z0-9]+)*$'
 visibility='' fork=false deploy=false runners='' runners_error='' settings=''
 repo_overflow='' repo_size='' force='' jobs='' repo_probe_wait='' probe_plan=false
@@ -92,18 +101,17 @@ else
 fi
 
 # The re-check's deadline for probes to start: the repo's, else ci-shared's, else the built-in one.
-probe_minutes() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le "$MAX_PROBE_WAIT" ]; }
-not_minutes="isn't a whole number of minutes from 1 to $MAX_PROBE_WAIT"
+not_minutes="isn't a whole number of minutes from 1 to 30"
 probe_wait=$DEFAULT_PROBE_WAIT probe_wait_from=built-in
 if [ -n "$repo_probe_wait" ]; then
-  if probe_minutes "$repo_probe_wait"; then probe_wait=$repo_probe_wait; probe_wait_from=repo
+  if [[ "$repo_probe_wait" =~ $MINUTES ]]; then probe_wait=$((10#$repo_probe_wait)); probe_wait_from=repo
   else probe_wait_from="built-in; the repo's CI_PROBE_WAIT_MINUTES '${repo_probe_wait:0:40}' $not_minutes"; fi
 elif ! $settings_ok; then
   probe_wait_from="built-in; ci-shared's settings unreadable"
 else
   central=$(jq -r 'if has("probe_wait_minutes") then (.probe_wait_minutes | tostring) else empty end' "$settings")
   if [ -z "$central" ]; then :
-  elif probe_minutes "$central"; then probe_wait=$central; probe_wait_from=ci-shared
+  elif [[ "$central" =~ $MINUTES ]]; then probe_wait=$((10#$central)); probe_wait_from=ci-shared
   else probe_wait_from="built-in; ci-shared's probe_wait_minutes '${central:0:40}' $not_minutes"; fi
 fi
 

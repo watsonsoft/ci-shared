@@ -239,6 +239,74 @@ check_line "repo 'x' -> 3, says why"            probe_wait_from "built-in; the r
 check_line "repo 0 -> 3"                        probe_wait_minutes 3 -- "${idle_on[@]}" --settings "$S/probe-wait-5.json" --repo-probe-wait 0
 check_line "repo 30 -> 30"                      probe_wait_minutes 30 -- "${idle_on[@]}" --repo-probe-wait 30
 
+echo "# Re-check: which planned pool keys keep the pool, given this run's job states (docs/adr/0003)"
+# The decisions the re-check starts from, as the pick job hands them on.
+recheck=$here/../recheck.sh
+J=$here/jobs
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+"$decide" "${pub[@]}" --runners "$R/idle.json" "${on[@]}" --jobs "lint unit e2e" > "$tmp/split"        # lint, unit probed
+"$decide" "${priv[@]}" --runners "$R/idle.json" --settings "$S/probe-wait-5.json" --jobs "lint unit" > "$tmp/both"  # 5 minutes
+"$decide" "${pub[@]}" --runners "$R/all-busy.json" "${on[@]}" --jobs "lint unit" > "$tmp/busy"         # no probes
+# check_recheck NAME DECISION KEY WANT -- recheck.sh arguments...
+# Checks one output line of the re-check of DECISION: exactly, as JSON, or (WANT starting ~) containing it.
+check_recheck() {
+  local name=$1 decision=$2 key=$3 want=$4; shift 5
+  local out got ok=false
+  out=$("$recheck" --decision "$decision" --probe-id ab12 "$@" 2>&1)
+  got=$(sed -n "s/^$key=//p" <<<"$out")
+  if [[ "$want" == '~'* ]]; then [[ "$got" == *"${want#\~}"* ]] && ok=true
+  elif [ "$got" = "$want" ]; then ok=true
+  elif jq -en --argjson got "${got:-null}" --argjson want "$want" '$got == $want' >/dev/null 2>&1; then ok=true; fi
+  if $ok; then pass=$((pass + 1)); echo "ok   $name"
+  else
+    fail=$((fail + 1))
+    echo "FAIL $name"
+    echo "     want $key=$want"
+    echo "     got  $key=$got"
+    sed 's/^/     | /' <<<"$out"
+  fi
+}
+check_recheck "all probes start -> the plan stands" "$tmp/split" plan "{\"lint\":$P,\"unit\":$P,\"e2e\":$G}" -- --states "$J/all-started.json"
+check_recheck "all probes start -> settled"         "$tmp/split" settled true -- --states "$J/all-started.json"
+check_recheck "all probes start -> says so"         "$tmp/split" recheck "~2 of 2 probes started, so the plan stands" -- --states "$J/all-started.json"
+check_recheck "all probes start -> runner stays pool" "$tmp/split" runner "$P" -- --states "$J/all-started.json"
+check_recheck "one of two starts -> lint (first in caller order) keeps the pool, unit moves" \
+  "$tmp/split" plan "{\"lint\":$P,\"unit\":$G,\"e2e\":$G}" -- --states "$J/second-started.json"
+check_recheck "one of two starts -> not settled yet"  "$tmp/split" settled false -- --states "$J/second-started.json"
+out=$("$recheck" --decision "$tmp/split" --probe-id ab12 --states "$J/second-started.json")
+why=$(sed -n 's/^plan_why=//p' <<<"$out")
+if [[ "$(jq -r .unit <<<"$why")" == *"only 1 of 2 probes started within 3 minutes"*"fallback is ubuntu-latest"* ]] \
+   && [[ "$(jq -r .lint <<<"$why")" == *"idle pool runner"* ]]; then pass=$((pass + 1)); echo "ok   one of two starts -> each key's why"
+else fail=$((fail + 1)); echo "FAIL one of two starts -> each key's why"; echo "     got $why"; fi
+check_recheck "one of two starts -> says what moved"  "$tmp/split" recheck "~1 of 2 probes started within 3 minutes, so unit moved to the fallback" -- --states "$J/second-started.json"
+check_recheck "one of two starts -> runner stays pool" "$tmp/split" runner "$P" -- --states "$J/second-started.json"
+check_recheck "one of two starts -> reason says the re-check moved a job" "$tmp/split" reason "~the re-check moved 1 job to the fallback" -- --states "$J/second-started.json"
+check_recheck "a probe that finished counts, one cancelled while queued doesn't" \
+  "$tmp/split" plan "{\"lint\":$P,\"unit\":$G,\"e2e\":$G}" -- --states "$J/finished-and-cancelled.json"
+check_recheck "none start -> every key to the fallback" "$tmp/both" plan "{\"lint\":$U,\"unit\":$U}" -- --states "$J/none-started.json"
+check_recheck "none start -> runner is the fallback"  "$tmp/both" runner "$U" -- --states "$J/none-started.json"
+check_recheck "none start -> pool false"              "$tmp/both" pool false -- --states "$J/none-started.json"
+check_recheck "none start -> choice fallback"         "$tmp/both" choice fallback -- --states "$J/none-started.json"
+check_recheck "none start -> reason names the deadline" "$tmp/both" reason "~none of the 2 probes started within 5 minutes" -- --states "$J/none-started.json"
+check_recheck "none start -> says what moved"         "$tmp/both" recheck "~0 of 2 probes started within 5 minutes, so lint and unit moved to the fallback" -- --states "$J/none-started.json"
+check_recheck "another picker call's probe doesn't count" "$tmp/both" plan "{\"lint\":$U,\"unit\":$U}" -- --states "$J/only-another-call-started.json"
+check_recheck "probes not listed yet -> not started"  "$tmp/both" plan "{\"lint\":$U,\"unit\":$U}" -- --states "$J/not-yet-listed.json"
+check_recheck "states unreadable (gh failed) -> the plan stands" "$tmp/split" plan "{\"lint\":$P,\"unit\":$P,\"e2e\":$G}" -- --states-error "gh: HTTP 403"
+check_recheck "states unreadable (gh failed) -> settled" "$tmp/split" settled true -- --states-error "gh: HTTP 403"
+check_recheck "states unreadable (gh failed) -> warns" "$tmp/split" warning "~couldn't read this run's job states (gh: HTTP 403)" -- --states-error "gh: HTTP 403"
+check_recheck "states unreadable (403 body) -> the plan stands" "$tmp/both" plan "{\"lint\":$P,\"unit\":$P}" -- --states "$J/forbidden.json"
+check_recheck "states unreadable (403 body) -> warns with the message" "$tmp/both" warning "~Resource not accessible by personal access token" -- --states "$J/forbidden.json"
+check_recheck "states unreadable (not JSON) -> warns" "$tmp/both" warning "~couldn't read this run's job states" -- --states "$R/not-json.txt"
+check_recheck "states readable -> no warning"         "$tmp/split" warning "" -- --states "$J/all-started.json"
+check_recheck "no probes -> the plan stands"          "$tmp/busy" plan "{\"lint\":$G,\"unit\":$G}" --
+check_recheck "no probes -> settled"                  "$tmp/busy" settled true --
+check_recheck "no probes -> nothing to say"           "$tmp/busy" recheck "" --
+check_recheck "no probes -> reason unchanged"         "$tmp/busy" reason "~all 6 pool runners busy and overflow mode on" --
+check_recheck "outputs keep fallback"                 "$tmp/both" fallback "$U" -- --states "$J/none-started.json"
+if "$recheck" --decision "$tmp/split" --probe-id ab12 >/dev/null 2>&1; then
+  fail=$((fail + 1)); echo "FAIL probes without --states or --states-error is accepted"
+else pass=$((pass + 1)); echo "ok   probes without --states or --states-error is refused"; fi
+
 echo "# Outputs"
 out=$("$decide" "${priv[@]}" --runners "$R/all-busy.json" --repo-size ubicloud-standard-4)
 for want in 'choice=pool' 'pool=true' 'fallback="ubicloud-standard-4"' 'overflow=off' 'fallback_size=ubicloud-standard-4 (repo)'; do
