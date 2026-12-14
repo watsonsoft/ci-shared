@@ -24,10 +24,12 @@
 #
 # With overflow mode on, the first k jobs get the pool, k being the idle pool runners, and the rest
 # the fallback. Otherwise every job goes where runner points. Before it answers, a plan with keys on
-# the pool (unless the caller forced it) is confirmed by probes: the pick starts a run of ci-shared's probe.yml with one probe per pool key, and
-# the re-check, off the pool, waits up to the deadline for them to start, moves to the fallback the
+# the pool (unless the caller forced it) is confirmed by probes: the pick starts a run of ci-shared's
+# probe.yml with one probe per pool key, and the re-check, off the pool, waits up to the deadline for them to start, moves to the fallback the
 # keys whose probes didn't, and cancels the probe run (docs/adr/0003). With overflow mode off, late
 # keys move only if a fresh runner list shows the pool offline; a busy pool is waited for.
+# A caller without jobs is a one-job plan: one probe, and runner, pool and reason come from the
+# re-check.
 #
 # The rule lives in picker/decide.sh: a fork pull request or a deploy job goes to the fallback;
 # otherwise the pool when any pool runner is online (the job waits if all are busy, unless overflow

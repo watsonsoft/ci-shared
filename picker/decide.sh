@@ -19,7 +19,8 @@
 # The routing plan (docs/adr/0003): --jobs names the caller's jobs, in order, as space-separated
 # keys. Every key follows the run's choice, except when pool runners are idle and overflow mode is
 # on: then the first k keys get the pool, k being the idle pool runners, and the rest the fallback.
-# With overflow mode off every key goes to the pool, as the run does. Without --jobs the plan is {}.
+# With overflow mode off every key goes to the pool, as the run does. Without --jobs the plan is {},
+# and the caller counts as a one-job plan for the probes below: its one job is named "runner".
 #
 # Probes (docs/adr/0003): a plan with keys on the pool lists them, in order, as the probes the
 # workflow queues on the pool and recheck.sh watches, whatever overflow mode says. A forced choice
@@ -143,7 +144,7 @@ esac
 choose() { # choose pool|fallback REASON [POOL_KEYS POOL_WHY FALLBACK_WHY]
   # The plan: the first POOL_KEYS keys to the pool, the rest to the fallback. By default every key
   # follows the run's choice, for the run's reason.
-  local pool_keys=${3:-} pool_why=${4:-$2} fallback_why=${5:-$2} probe=0
+  local pool_keys=${3:-} pool_why=${4:-$2} fallback_why=${5:-$2} probe=0 one_job=false
   if [ -z "$pool_keys" ]; then
     if [ "$1" = pool ]; then pool_keys=${#keys[@]}; else pool_keys=0; fi
   fi
@@ -157,15 +158,19 @@ choose() { # choose pool|fallback REASON [POOL_KEYS POOL_WHY FALLBACK_WHY]
   echo "probe_wait_from=$probe_wait_from"
   echo "reason=$2"
   # Probes for the pool keys the picker chose itself; a forced choice is final at pick time.
-  if $probe_plan; then probe=$pool_keys; fi
+  # Without --jobs, the one job probed is the one that reads the runner output.
+  if $probe_plan; then
+    probe=$pool_keys
+    if [ "${#keys[@]}" -eq 0 ] && [ "$1" = pool ]; then one_job=true; fi
+  fi
   printf '%s\n' ${keys[@]+"${keys[@]}"} | jq -crRn \
     --argjson k "$pool_keys" --argjson pool "$pool_runner" --argjson fallback "$fallback_runner" \
-    --argjson probe "$probe" \
+    --argjson probe "$probe" --argjson one_job "$one_job" \
     --arg pool_why "$pool_why" --arg fallback_why "$fallback_why" '
       [inputs | select(length > 0)] | to_entries
       | (map({key: .value, value: (if .key < $k then $pool else $fallback end)}) | from_entries | "plan=\(tojson)"),
         (map({key: .value, value: (if .key < $k then $pool_why else $fallback_why end)}) | from_entries | "plan_why=\(tojson)"),
-        (map(select(.key < $probe) | .value) | "probes=\(tojson)")'
+        (if $one_job then ["runner"] else map(select(.key < $probe) | .value) end | "probes=\(tojson)")'
   exit 0
 }
 to_fallback() { choose fallback "$1; fallback is $fallback_name"; }

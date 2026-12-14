@@ -19,6 +19,7 @@ permissions:
   contents: read
 
 jobs:
+  # A caller that reads only runner: the picker treats it as a one-job plan and probes it.
   pick:
     uses: ./.github/workflows/runner-picker.yml
     secrets: inherit
