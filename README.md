@@ -29,7 +29,7 @@ Outputs: `runner` and `fallback` (JSON for `fromJSON`), `pool` (`'true'` when th
 **The status token** `RUNNER_STATUS_TOKEN` is a fine-grained token for the `watsonsoft` organization with two permissions:
 
 - organization "Self-hosted runners: read", to list the pool's runners;
-- repository "Actions: read" on all repositories, so the re-check of per-job routing ([ADR 0003](docs/adr/0003-per-job-routing-confirmed-by-probes.md)) can read the run's job states and see which probes have started. A reusable workflow can't grant itself this and callers grant only `contents: read`, so the token carries it.
+- repository "Actions: read" on all repositories, so the re-check of per-job routing ([ADR 0003](docs/adr/0003-per-job-routing-confirmed-by-probes.md)) can read the run's job states and see which probes have started. A reusable workflow can't grant itself this permission. Every caller grants only `contents: read`, so the token carries it.
 
 **The rule** ([`picker/decide.sh`](picker/decide.sh)):
 
