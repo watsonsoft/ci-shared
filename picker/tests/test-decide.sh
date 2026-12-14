@@ -298,7 +298,14 @@ check_recheck "none start -> choice fallback"         "$tmp/both" choice fallbac
 check_recheck "none start -> reason names the deadline" "$tmp/both" reason "~none of the 2 probes started within 5 minutes" -- --states "$J/none-started.json"
 check_recheck "none start -> says what moved"         "$tmp/both" recheck "~0 of 2 probes started within 5 minutes, so lint and unit moved to the fallback" -- --states "$J/none-started.json"
 check_recheck "another picker call's probe doesn't count" "$tmp/both" plan "{\"lint\":$U,\"unit\":$U}" -- --states "$J/only-another-call-started.json"
-check_recheck "probe run not listed yet -> not started"  "$tmp/both" plan "{\"lint\":$U,\"unit\":$U}" -- --states "$J/not-yet-listed.json"
+# A found run with no jobs failed at startup: that says nothing about the pool's room. A run not listed
+# yet reads the same, and the workflow keeps polling until the deadline.
+none=(--states "$J/no-jobs.json")
+check_recheck "probe run has no jobs -> the plan stands"  "$tmp/both" plan "{\"lint\":$P,\"unit\":$P}" -- "${none[@]}"
+check_recheck "probe run has no jobs -> runner stays pool" "$tmp/both" runner "$P" -- "${none[@]}"
+check_recheck "probe run has no jobs -> warns"            "$tmp/both" warning \
+  "~the probe run has no jobs (it may have failed at startup), so the plan stands as picked" -- "${none[@]}"
+check_recheck "probe run has no jobs -> not settled"      "$tmp/both" settled false -- "${none[@]}"
 check_recheck "states unreadable (gh failed) -> the plan stands" "$tmp/split" plan "{\"lint\":$P,\"unit\":$P,\"e2e\":$G}" -- --states-error "gh: HTTP 403"
 check_recheck "states unreadable (gh failed) -> settled" "$tmp/split" settled true -- --states-error "gh: HTTP 403"
 check_recheck "states unreadable (gh failed) -> warns" "$tmp/split" warning "~couldn't read the probe run's job states (gh: HTTP 403)" -- --states-error "gh: HTTP 403"

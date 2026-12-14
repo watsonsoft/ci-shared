@@ -15,7 +15,8 @@
 # be read, the plan stands and a warning says why. Overflow mode on reads no runner list.
 #
 # When the probe run couldn't be started, or its job states can't be read, the plan
-# stands as picked and a warning says why.
+# stands as picked and a warning says why. So it does, unsettled, while the probe run has no jobs: one
+# still without them at the deadline failed at startup.
 #
 # The workflow calls this on every poll until it prints settled=true or the deadline
 # (probe_wait_minutes in the decision) passes. With overflow mode off and probes still late at the
@@ -33,7 +34,8 @@
 # a response from GET /orgs/{org}/actions/runners, as for decide.sh.
 # Prints the decision's GITHUB_OUTPUT lines as re-checked, then started (probes started), settled
 # (true when nothing more can change), recheck (what the re-check found, for the summary; empty
-# with no probes or a warning) and warning (empty unless the probe run couldn't be started or read).
+# with no probes or a warning) and warning (empty unless the probe run couldn't be started or read, has
+# no jobs, or the runner list couldn't be read).
 set -euo pipefail
 
 POOL_LABEL=home-wsl  # as in decide.sh
@@ -72,6 +74,10 @@ if [ "$n" -gt 0 ]; then
     warning="couldn't start the probe run ($probe_run_error), so the plan stands as picked"
   elif [ -n "$states_error" ]; then
     warning="couldn't read the probe run's job states ($states_error), so the plan stands as picked"
+  elif jq -e '.jobs | length == 0' "$states" >/dev/null; then
+    # Jobs may still appear, so this isn't settled.
+    settled=false
+    warning="the probe run has no jobs (it may have failed at startup), so the plan stands as picked"
   else
     started=$(jq -r --argjson probes "$probes" --arg id "$probe_id" '
         [.jobs[] | select(.status == "in_progress" or (.status == "completed" and (.runner_name // "") != ""))
