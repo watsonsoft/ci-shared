@@ -192,7 +192,9 @@ jobs:
             case $status in
               completed) echo "The re-check has ended; this runner is free."; break ;;
               # The re-check can't read them either, so it keeps the plan whatever the probes do.
-              unreadable|missing) echo "Can't see the re-check's state ($status); not holding this runner."; break ;;
+              unreadable) echo "Can't read this run's job states; not holding this runner."; break ;;
+              # Listed with the probes, so missing only for a moment; keep holding (timeout-minutes caps it).
+              missing) ;;
             esac
             sleep 5
           done

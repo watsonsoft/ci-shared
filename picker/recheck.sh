@@ -64,8 +64,8 @@ if [ "$n" -gt 0 ]; then
       recheck="$n of $n probes started, so the plan stands"
     else
       settled=false
-      names=$(jq -r 'map("`\(.)`") | if length == 1 then .[0] else "\(.[:-1] | join(", ")) and \(.[-1])" end' <<<"$moved")
-      recheck="$started of $n probes started within $minutes minutes, so ${names//\`/} moved to the fallback"
+      names=$(jq -r 'if length == 1 then .[0] else "\(.[:-1] | join(", ")) and \(.[-1])" end' <<<"$moved")
+      recheck="$started of $n probes started within $minutes minutes, so $names moved to the fallback"
       why="only $started of $n probes started within $minutes minutes; fallback is $fallback_size"
       plan=$(jq -c --argjson moved "$moved" --argjson fallback "$fallback" \
         'with_entries(if (.key as $k | $moved | index($k)) then .value = $fallback else . end)' <<<"$plan")
