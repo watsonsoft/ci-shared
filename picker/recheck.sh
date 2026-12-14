@@ -7,7 +7,8 @@
 # completed on a runner. If p of the n probes have started, the first p keys in probes keep the pool
 # and the rest move to the fallback: a started probe proves a free runner, and any runner can take
 # any job. When no probe has started, the run's own choice (runner, pool, choice) moves to the
-# fallback too.
+# fallback too. A caller without jobs is a one-job plan: its one probe, "runner", has no plan entry,
+# so only runner, pool, choice and reason move.
 #
 # With overflow mode off, a late probe moves its key only if a fresh runner list shows the pool
 # offline (no pool runner online). A pool that is online but busy is waited for: the late keys stay
@@ -86,10 +87,11 @@ if [ "$n" -gt 0 ]; then
     moved=$(jq -c --argjson p "$started" '.[$p:]' <<<"$probes")
     names=$(jq -r 'if length < 2 then .[0] // "" else "\(.[:-1] | join(", ")) and \(.[-1])" end' <<<"$moved")
     count=$(( n - started ))
-    so_far="$started of $n probes started within $minutes minutes"
+    probes_word='probes'; [ "$n" -ne 1 ] || probes_word='probe'
+    so_far="$started of $n $probes_word started within $minutes minutes"
     move=false offline=''
     if [ "$count" -eq 0 ]; then
-      recheck="$n of $n probes started, so the plan stands"
+      recheck="$n of $n $probes_word started, so the plan stands"
     elif [ "${d[overflow]:-}" != off ]; then
       move=true settled=false
     elif [ -n "$runners_error" ]; then
@@ -121,7 +123,8 @@ if [ "$n" -gt 0 ]; then
         'with_entries(if (.key as $k | $moved | index($k)) then .value = $why else . end)' <<<"$plan_why")
       if [ "$started" -eq 0 ]; then
         choice=fallback runner=$fallback pool=false
-        reason="$reason at the pick, but none of the $n probes started within $minutes minutes$offline; fallback is $fallback_size"
+        none="none of the $n probes started"; [ "$n" -ne 1 ] || none="its probe didn't start"
+        reason="$reason at the pick, but $none within $minutes minutes$offline; fallback is $fallback_size"
       else
         jobs_word='jobs'; [ "$count" -eq 1 ] && jobs_word='job'
         reason="$reason; the re-check moved $count $jobs_word to the fallback ($so_far$offline)"

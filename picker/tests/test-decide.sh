@@ -228,6 +228,14 @@ check_line "overflow off, all busy -> every pool key probed" probes '["a","b"]' 
 check_line "forced pool, overflow off, busy -> no probes" probes '[]' \
   -- "${pub[@]}" --runners "$R/all-busy.json" "${off[@]}" --force pool --jobs "a b"
 
+echo "# A caller without --jobs is a one-job plan: one probe, named runner, and no plan output"
+check_line "no --jobs, overflow on, idle -> one probe"   probes '["runner"]' -- "${pub[@]}" --runners "$R/idle.json" "${on[@]}"
+check_line "no --jobs, overflow off, busy -> one probe"  probes '["runner"]' -- "${pub[@]}" --runners "$R/all-busy.json" "${off[@]}"
+check_line "no --jobs, overflow on, busy -> no probe"    probes '[]' -- "${pub[@]}" --runners "$R/all-busy.json" "${on[@]}"
+check_line "no --jobs, forced pool -> no probe"          probes '[]' -- "${pub[@]}" --runners "$R/idle.json" --force pool
+check_line "no --jobs, fork pull request -> no probe"    probes '[]' -- --visibility public --fork true --deploy false --runners "$R/idle.json"
+check_line "no --jobs, probed -> plan still empty"       plan '{}' -- "${pub[@]}" --runners "$R/idle.json" "${on[@]}"
+
 echo "# Probe deadline: the repo's CI_PROBE_WAIT_MINUTES, else ci-shared's probe_wait_minutes, else 3"
 idle_on=("${pub[@]}" --runners "$R/idle.json" --jobs "a b c")
 check_line "settings 5 -> 5"                    probe_wait_minutes 5 -- "${idle_on[@]}" --settings "$S/probe-wait-5.json"
@@ -353,6 +361,26 @@ check_recheck "off, late, runner list failed -> warns"   "$tmp/wait" warning \
 check_recheck "off, late, runner list is an error body -> warns" "$tmp/wait" warning "~Bad credentials" \
   -- "${late[@]}" --runners "$R/bad-credentials.json"
 check_recheck "on, late, pool busy -> still moves"       "$tmp/both" plan "{\"lint\":$U,\"unit\":$U}" -- "${busy[@]}"
+
+echo "# Re-check of a caller without --jobs: runner, pool and reason come from the re-check"
+"$decide" "${pub[@]}" --runners "$R/idle.json" "${on[@]}" > "$tmp/one"
+"$decide" "${priv[@]}" --runners "$R/all-busy.json" "${off[@]}" > "$tmp/one-wait"
+started=(--states "$J/one-job-started.json")
+queued=(--states "$J/one-job-queued.json")
+check_recheck "one job, probe starts -> runner stays pool" "$tmp/one" runner "$P" -- "${started[@]}"
+check_recheck "one job, probe starts -> pool true"         "$tmp/one" pool true -- "${started[@]}"
+check_recheck "one job, probe starts -> pick's reason"     "$tmp/one" reason "2 of 6 pool runners idle" -- "${started[@]}"
+check_recheck "one job, on, late -> runner is the fallback" "$tmp/one" runner "$G" -- "${queued[@]}"
+check_recheck "one job, on, late -> pool false"            "$tmp/one" pool false -- "${queued[@]}"
+check_recheck "one job, on, late -> reason" "$tmp/one" reason \
+  "2 of 6 pool runners idle at the pick, but its probe didn't start within 3 minutes; fallback is ubuntu-latest (public repo)" -- "${queued[@]}"
+check_recheck "one job, on, late -> says what moved" "$tmp/one" recheck \
+  "0 of 1 probe started within 3 minutes, so runner moved to the fallback" -- "${queued[@]}"
+check_recheck "one job, on, late -> plan still empty"      "$tmp/one" plan '{}' -- "${queued[@]}"
+check_recheck "one job, off, late, pool busy -> keeps the pool" "$tmp/one-wait" runner "$P" -- "${queued[@]}" --runners "$R/all-busy.json"
+check_recheck "one job, off, late, pool offline -> fallback"    "$tmp/one-wait" runner "$U" -- "${queued[@]}" --runners "$R/offline.json"
+check_recheck "one job, off, late, pool offline -> reason"      "$tmp/one-wait" reason "~its probe didn't start within 3 minutes and the pool is offline" \
+  -- "${queued[@]}" --runners "$R/offline.json"
 
 echo "# Outputs"
 out=$("$decide" "${priv[@]}" --runners "$R/all-busy.json" --repo-size ubicloud-standard-4)
