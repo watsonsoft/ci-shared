@@ -239,7 +239,7 @@ check_line "repo 'x' -> 3, says why"            probe_wait_from "built-in; the r
 check_line "repo 0 -> 3"                        probe_wait_minutes 3 -- "${idle_on[@]}" --settings "$S/probe-wait-5.json" --repo-probe-wait 0
 check_line "repo 30 -> 30"                      probe_wait_minutes 30 -- "${idle_on[@]}" --repo-probe-wait 30
 
-echo "# Re-check: which planned pool keys keep the pool, given this run's job states (docs/adr/0003)"
+echo "# Re-check: which planned pool keys keep the pool, given the probe run's job states (docs/adr/0003)"
 # The decisions the re-check starts from, as the pick job hands them on.
 recheck=$here/../recheck.sh
 J=$here/jobs
@@ -290,14 +290,20 @@ check_recheck "none start -> choice fallback"         "$tmp/both" choice fallbac
 check_recheck "none start -> reason names the deadline" "$tmp/both" reason "~none of the 2 probes started within 5 minutes" -- --states "$J/none-started.json"
 check_recheck "none start -> says what moved"         "$tmp/both" recheck "~0 of 2 probes started within 5 minutes, so lint and unit moved to the fallback" -- --states "$J/none-started.json"
 check_recheck "another picker call's probe doesn't count" "$tmp/both" plan "{\"lint\":$U,\"unit\":$U}" -- --states "$J/only-another-call-started.json"
-check_recheck "probes not listed yet -> not started"  "$tmp/both" plan "{\"lint\":$U,\"unit\":$U}" -- --states "$J/not-yet-listed.json"
+check_recheck "probe run not listed yet -> not started"  "$tmp/both" plan "{\"lint\":$U,\"unit\":$U}" -- --states "$J/not-yet-listed.json"
 check_recheck "states unreadable (gh failed) -> the plan stands" "$tmp/split" plan "{\"lint\":$P,\"unit\":$P,\"e2e\":$G}" -- --states-error "gh: HTTP 403"
 check_recheck "states unreadable (gh failed) -> settled" "$tmp/split" settled true -- --states-error "gh: HTTP 403"
-check_recheck "states unreadable (gh failed) -> warns" "$tmp/split" warning "~couldn't read this run's job states (gh: HTTP 403)" -- --states-error "gh: HTTP 403"
+check_recheck "states unreadable (gh failed) -> warns" "$tmp/split" warning "~couldn't read the probe run's job states (gh: HTTP 403)" -- --states-error "gh: HTTP 403"
 check_recheck "states unreadable (403 body) -> the plan stands" "$tmp/both" plan "{\"lint\":$P,\"unit\":$P}" -- --states "$J/forbidden.json"
 check_recheck "states unreadable (403 body) -> warns with the message" "$tmp/both" warning "~Resource not accessible by personal access token" -- --states "$J/forbidden.json"
-check_recheck "states unreadable (not JSON) -> warns" "$tmp/both" warning "~couldn't read this run's job states" -- --states "$R/not-json.txt"
-check_recheck "states readable -> no warning"         "$tmp/split" warning "" -- --states "$J/all-started.json"
+check_recheck "states unreadable (not JSON) -> warns" "$tmp/both" warning "~couldn't read the probe run's job states" -- --states "$R/not-json.txt"
+check_recheck "probe token missing -> the plan stands" "$tmp/split" plan "{\"lint\":$P,\"unit\":$P,\"e2e\":$G}" -- --probe-run-error "CI_SHARED_PROBE_TOKEN isn't set in this repo"
+check_recheck "probe token missing -> settled"      "$tmp/split" settled true -- --probe-run-error "CI_SHARED_PROBE_TOKEN isn't set in this repo"
+check_recheck "probe token missing -> warns"        "$tmp/split" warning "~couldn't start the probe run (CI_SHARED_PROBE_TOKEN isn't set in this repo), so the plan stands as picked" -- --probe-run-error "CI_SHARED_PROBE_TOKEN isn't set in this repo"
+check_recheck "probe run failed to start -> the plan stands" "$tmp/both" plan "{\"lint\":$P,\"unit\":$P}" -- --probe-run-error "HTTP 403: Resource not accessible by personal access token"
+check_recheck "probe run failed to start -> runner stays pool" "$tmp/both" runner "$P" -- --probe-run-error "HTTP 403"
+check_recheck "probe run failed to start -> warns with the error" "$tmp/both" warning "~couldn't start the probe run (HTTP 403" -- --probe-run-error "HTTP 403"
+check_recheck "states readable -> no warning"        "$tmp/split" warning "" -- --states "$J/all-started.json"
 check_recheck "no probes -> the plan stands"          "$tmp/busy" plan "{\"lint\":$G,\"unit\":$G}" --
 check_recheck "no probes -> settled"                  "$tmp/busy" settled true --
 check_recheck "no probes -> nothing to say"           "$tmp/busy" recheck "" --

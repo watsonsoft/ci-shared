@@ -1,32 +1,20 @@
 {
-  "total_count": 5,
+  "total_count": 3,
   "jobs": [
     {
-      "name": "pick-plan / Pick the runner",
-      "status": "completed",
-      "conclusion": "success",
-      "runner_name": "ubicloud-1"
-    },
-    {
-      "name": "pick-plan / Re-check (ab12)",
-      "status": "in_progress",
-      "conclusion": null,
-      "runner_name": "GitHub-Actions-7"
-    },
-    {
-      "name": "pick / Probe lint (cd34)",
+      "name": "Probe lint (cd34)",
       "status": "queued",
       "conclusion": null,
       "runner_name": null
     },
     {
-      "name": "pick-plan / Probe lint (ab12)",
+      "name": "Probe lint (ab12)",
       "status": "completed",
       "conclusion": "success",
       "runner_name": "pool-1"
     },
     {
-      "name": "pick-plan / Probe unit (ab12)",
+      "name": "Probe unit (ab12)",
       "status": "completed",
       "conclusion": "cancelled",
       "runner_name": null
