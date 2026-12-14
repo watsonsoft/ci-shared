@@ -60,24 +60,24 @@ on:
         default: ''
     secrets:
       RUNNER_STATUS_TOKEN:
-        description: Fine-grained token with organization "Self-hosted runners read". Without it the job gets the fallback.
+        description: 'Fine-grained token with organization "Self-hosted runners: read" (without it the job gets the fallback) and repository "Actions: read" (without it the re-check keeps the plan as picked).'
         required: false
     outputs:
       runner:
         description: The runner for fromJSON in runs-on.
-        value: ${{ jobs.pick.outputs.runner }}
+        value: ${{ jobs.recheck.outputs.runner }}
       fallback:
         description: The fallback runner for fromJSON in runs-on, for deploy jobs.
-        value: ${{ jobs.pick.outputs.fallback }}
+        value: ${{ jobs.recheck.outputs.fallback }}
       pool:
         description: "'true' when the jobs go to the pool."
-        value: ${{ jobs.pick.outputs.pool }}
+        value: ${{ jobs.recheck.outputs.pool }}
       reason:
         description: Why.
-        value: ${{ jobs.pick.outputs.reason }}
+        value: ${{ jobs.recheck.outputs.reason }}
       plan:
         description: "The routing plan: JSON mapping each key in jobs to its runner, for fromJSON(needs.pick.outputs.plan).<key> in runs-on. {} without jobs."
-        value: ${{ jobs.pick.outputs.plan }}
+        value: ${{ jobs.recheck.outputs.plan }}
 
 permissions:
   contents: read
@@ -89,11 +89,10 @@ jobs:
     runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     outputs:
-      runner: ${{ steps.decide.outputs.runner }}
-      fallback: ${{ steps.decide.outputs.fallback }}
-      pool: ${{ steps.decide.outputs.pool }}
-      reason: ${{ steps.decide.outputs.reason }}
+      decision: ${{ steps.decide.outputs.decision }}
       plan: ${{ steps.decide.outputs.plan }}
+      probes: ${{ steps.decide.outputs.probes }}
+      probe_id: ${{ steps.decide.outputs.probe_id }}
     steps:
       # The decision script at exactly the version the caller pinned.
       - name: Fetch the decision script
@@ -121,7 +120,7 @@ jobs:
           FORCE: ${{ inputs.force }}
           JOBS: ${{ inputs.jobs }}
           REPO_OVERFLOW: ${{ vars.CI_OVERFLOW }}
-          PICKER: ${{ job.workflow_ref }}
+          REPO_PROBE_WAIT: ${{ vars.CI_PROBE_WAIT_MINUTES }}
         run: |
           tmp=$RUNNER_TEMP/picker; mkdir -p "$tmp"
           # Overflow mode from main, not the pinned version. Unreadable leaves no file: off.
@@ -133,7 +132,7 @@ jobs:
           done
           args=(--visibility "$VISIBILITY" --fork "$FORK" --deploy "$DEPLOY"
                 --settings "$tmp/settings.json" --repo-overflow "$REPO_OVERFLOW"
-                --repo-size "$REPO_SIZE" --force "$FORCE" --jobs "$JOBS")
+                --repo-size "$REPO_SIZE" --force "$FORCE" --jobs "$JOBS" --repo-probe-wait "$REPO_PROBE_WAIT")
           if [ -z "$STATUS_TOKEN" ]; then
             args+=(--runners-error "RUNNER_STATUS_TOKEN isn't set in this repo")
           elif GH_TOKEN=$STATUS_TOKEN gh api "orgs/$ORG/actions/runners?per_page=100" > "$tmp/runners.json" 2> "$tmp/runners.err"; then
@@ -143,15 +142,136 @@ jobs:
           fi
           [ -z "$OLD_SIZE_INPUT" ] || echo "::warning title=Runner picker::the fallback-size input is ignored since v1.1.0; set the repo variable CI_FALLBACK_SIZE instead"
           .ci-shared/picker/decide.sh "${args[@]}" > "$tmp/out"
+          cat "$tmp/out"
+          # The whole decision goes to the re-check, which gives the picker's outputs. The probe id
+          # tells this call's probes from another picker call's in the same run.
+          {
+            grep -E '^(plan|probes)=' "$tmp/out"
+            echo "probe_id=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+            echo "decision<<PICKER_DECISION"
+            cat "$tmp/out"
+            echo "PICKER_DECISION"
+          } >> "$GITHUB_OUTPUT"
+
+  # One probe per key the plan puts on the pool (overflow mode on only; decide.sh lists none for a
+  # fork pull request, a deploy or a forced choice). Each holds its pool runner until the re-check
+  # ends, so p started probes prove p runners free at once (docs/adr/0003).
+  probe:
+    name: Probe ${{ matrix.key }} (${{ needs.pick.outputs.probe_id }})
+    needs: pick
+    if: needs.pick.outputs.probes != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        key: ${{ fromJSON(needs.pick.outputs.probes) }}
+    runs-on: ${{ fromJSON(needs.pick.outputs.plan)[matrix.key] }}
+    timeout-minutes: 35
+    steps:
+      # The pool has curl and jq but not gh.
+      - name: Hold this runner until the re-check ends
+        env:
+          STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          RECHECK: Re-check (${{ needs.pick.outputs.probe_id }})
+        run: |
+          jobs_url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          recheck_status() { # the re-check job's status, "missing" or "unreadable"
+            local page=1 body status
+            while :; do
+              body=$(curl -fsS -H "Authorization: Bearer $STATUS_TOKEN" -H 'Accept: application/vnd.github+json' \
+                       "$jobs_url&page=$page") || { echo unreadable; return; }
+              status=$(jq -r --arg n "$RECHECK" \
+                         '[.jobs[] | select(.name == $n or (.name | endswith(" / " + $n)))][0].status // empty' <<<"$body") \
+                || { echo unreadable; return; }
+              if [ -n "$status" ]; then echo "$status"; return; fi
+              [ "$(jq '.jobs | length' <<<"$body")" -eq 100 ] || { echo missing; return; }
+              page=$((page + 1))
+            done
+          }
+          while :; do
+            status=$(recheck_status)
+            case $status in
+              completed) echo "The re-check has ended; this runner is free."; break ;;
+              # The re-check can't read them either, so it keeps the plan whatever the probes do.
+              unreadable|missing) echo "Can't see the re-check's state ($status); not holding this runner."; break ;;
+            esac
+            sleep 5
+          done
+
+  # The re-check: waits up to the deadline for the probes to start, then gives the picker's outputs
+  # (picker/recheck.sh). Off the pool, like the pick.
+  recheck:
+    name: Re-check (${{ needs.pick.outputs.probe_id }})
+    needs: pick
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 35
+    outputs:
+      runner: ${{ steps.recheck.outputs.runner }}
+      fallback: ${{ steps.recheck.outputs.fallback }}
+      pool: ${{ steps.recheck.outputs.pool }}
+      reason: ${{ steps.recheck.outputs.reason }}
+      plan: ${{ steps.recheck.outputs.plan }}
+    steps:
+      - name: Fetch the decision script
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: picker
+          path: .ci-shared
+          persist-credentials: false
+
+      - name: Re-check
+        id: recheck
+        env:
+          STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          DECISION: ${{ needs.pick.outputs.decision }}
+          PROBES: ${{ needs.pick.outputs.probes }}
+          PROBE_ID: ${{ needs.pick.outputs.probe_id }}
+          OLD_SIZE_INPUT: ${{ inputs.fallback-size }}
+          PICKER: ${{ job.workflow_ref }}
+        run: |
+          tmp=$RUNNER_TEMP/picker; mkdir -p "$tmp"
+          printf '%s\n' "$DECISION" > "$tmp/decision"
+          minutes=$(sed -n 's/^probe_wait_minutes=//p' "$tmp/decision")
+          end=$(( $(date +%s) + minutes * 60 ))
+          # Poll this run's job states until nothing more can change or the deadline passes.
+          while :; do
+            args=(--decision "$tmp/decision" --probe-id "$PROBE_ID")
+            if [ "$PROBES" != '[]' ]; then
+              if GH_TOKEN=$STATUS_TOKEN gh api --paginate --jq '.jobs[]' \
+                   "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+                   > "$tmp/jobs.ndjson" 2> "$tmp/jobs.err"; then
+                jq -s '{jobs: .}' "$tmp/jobs.ndjson" > "$tmp/jobs.json"
+                args+=(--states "$tmp/jobs.json")
+              else
+                args+=(--states-error "$(head -c 300 "$tmp/jobs.err" | tr '\n' ' ' | sed 's/ *$//')")
+              fi
+            fi
+            .ci-shared/picker/recheck.sh "${args[@]}" > "$tmp/out"
+            grep -qx 'settled=true' "$tmp/out" && break
+            [ "$(date +%s)" -lt "$end" ] || break
+            sleep 10
+          done
           cat "$tmp/out" >> "$GITHUB_OUTPUT"
           cat "$tmp/out"
           get() { sed -n "s/^$1=//p" "$tmp/out"; }
+          [ -z "$(get warning)" ] || echo "::warning title=Runner picker::$(get warning)"
           {
             if [ "$(get pool)" = true ]; then echo "### Runner: the pool"; else echo "### Runner: fallback $(get runner)"; fi
             echo
             echo "$(get reason)."
+            if [ -n "$(get recheck)" ]; then
+              echo
+              echo "Re-check: $(get recheck)."
+            fi
+            if [ -n "$(get warning)" ]; then
+              echo
+              echo "Warning: the re-check $(get warning)."
+            fi
             echo
-            echo "runs-on: \`$(get runner)\` · fallback: $(get fallback_size) · overflow mode: $(get overflow) · picker: \`$PICKER\`"
+            line="runs-on: \`$(get runner)\` · fallback: $(get fallback_size) · overflow mode: $(get overflow)"
+            [ "$PROBES" = '[]' ] || line+=" · probe deadline: $(get probe_wait_minutes) minutes ($(get probe_wait_from))"
+            echo "$line · picker: \`$PICKER\`"
             if [ "$(get plan)" != '{}' ]; then
               echo
               echo "| Job | Runner | Why |"
