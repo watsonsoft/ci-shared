@@ -1,0 +1,407 @@
+# .artisan-agent/config.yml: the project's settings. Committed.
+#
+# Every number the pipeline uses lives here as a product guardrail; the values
+# below are the Artisan's own preferences, used as defaults. A key left out
+# (or left empty) falls back to the default shown here, so this file only
+# needs the keys a project changes. A lasting change is job 23; a change for
+# one run only is an override at the plan step, written to that run's state
+# file and never here.
+#
+# Read by scripts/config.sh. Plain YAML: maps, scalars, [flow, lists] and
+# "- item" lists of scalars. Key spellings: see scripts/README.md (Config).
+
+# Workers in flight at once. Review capacity comes from this and the gates.
+max_agents: 5
+
+# How old a chat's last sweep must be, in minutes, before `chats.sh due` says
+# to sweep again. No chat sets a recurring wake-up. The orchestrator sweeps on every
+# wake, at least every ten minutes (one wait-any.sh call, #175).
+sweep_minutes: 5
+
+# Context drain rules, as a percentage of the context window.
+context:
+  drain_percent: 30     # dispatch nothing new, hand off once idle
+  review_percent: 50    # every merge from here gets a risk gate
+
+# The Run chat's context: it never asks the Artisan to compact.
+# Above warn_percent every message ends with a one-line warning; Claude Code
+# compacts the chat on its own at compact_percent (setup writes it to the
+# project settings as CLAUDE_AUTOCOMPACT_PCT_OVERRIDE); if the chat passes
+# compact_percent + 15 without that having happened, it asks once for /compact.
+# window_tokens is the window the chat is expected to have (Opus, 1M); it is
+# recorded, not forced, because the settings env applies to every session.
+chat_context:
+  warn_percent: 30
+  compact_percent: 40
+  window_tokens: 1000000
+
+# Budget = approved estimate + this percentage.
+overrun_allowance_percent: 25
+
+# Plan-usage guard: park when the 5-hour window is within this reserve, or
+# the 7-day window passes this ceiling.
+usage_reserve:
+  five_hour_reserve_percent: 20
+  seven_day_ceiling_percent: 90
+
+# A usage reading older than this counts as unknown, and unknown stops dispatch.
+stale_usage_minutes: 10
+
+# Failed attempts allowed before a ticket is blocked.
+attempts_per_ticket: 2
+
+# Small clean runs (#407): a run with at most this many tickets in scope, in
+# which no attempt has failed, no gate was redirected and no exception gate
+# was raised, doesn't wait on the Artisan at slice and risk gates. Each is
+# carried to the end gate, which shows its cards and whose approval answers
+# it. 0 turns this off. Source: the Artisan's ruling at claudia-kerman run
+# 1260's retro (2026-11-22): three clean tickets, four gates approved
+# unchanged in one burst after 80 minutes of waiting.
+small_run_tickets: 3
+
+# Risk gates (#705): false (the default) reviews a risk gate with tickets
+# waiting on it after the fact. Those tickets are dispatched on its cards,
+# and the cards come to the end gate listing them; a changed card opens a
+# rework ticket. true makes a risk gate hold its dependents until the
+# Artisan answers it, as every risk gate did before #705. Source: run
+# p565-1207, a 2026-12 artisan-agent run in which the Artisan kept 16 of 17
+# risk gates unchanged and one held the run for 11.3 hours.
+blocking_risk_gates: false
+
+# The orchestrator's turn budget (#175): wave.sh launch gives each wave's
+# orchestrator --max-turns base + per_ticket x T + per_ci_gate x G, where T is
+# the tickets the wave can take (the scope's tickets not yet merged or blocked,
+# at most Max Agents) and G is T when this machine's merge gate runs on CI
+# (each ticket may need a gate of its own; merge batches only need fewer), 0
+# when it runs here. A ticket costs about a dozen turns (dispatch, wait and
+# sweep, verify, judge, merge, close, drain checks); a CI gate about ten, since
+# a CI wait is one wait-any.sh turn of up to ten minutes plus a merge call.
+# Source: riley run p266-1114, whose wave of 5 tickets and 2 CI gates ran out
+# at 40 turns; these defaults give it 20 + 60 + 50 = 130.
+orchestrator_turns:
+  base: 20
+  per_ticket: 12
+  per_ci_gate: 10
+
+# The orchestrator's estimate per turn, in dollars (#216). With no estimate in
+# the plan (orchestrator.estimate_usd) or on the command line (--estimate-usd),
+# wave.sh launch estimates a wave's orchestrator at its --max-turns x this rate,
+# and run-ticket.sh caps it at twice the estimate, so a wave with more turns
+# gets a higher dollar cap. Source: recorded waves cost about $0.30-0.60 at 40
+# turns, at most $0.015 a turn; 0.025 leaves headroom and keeps a 40-turn
+# wave's estimate at the old flat $1 (a $2.00 cap), while a 130-turn wave gets
+# $3.25 (a $6.50 cap).
+orchestrator_usd_per_turn: 0.025
+
+# Automatic restarts of a wave's orchestrator (#707). An orchestrator that
+# exits non-zero, or exits cleanly with a ticket left without a verdict, is
+# relaunched for the same wave with no decision, up to this many times per
+# wave; the exit after that opens the orchestrator-exit decision (resume,
+# retry or halt). While the run is parked on usage, CI, the base or a review,
+# the restart waits for the park to lift. The count is per wave for the
+# whole run: once the Artisan answers "resume" past the cap, the next exit in
+# that wave asks again. 0 switches restarts off.
+# Source: run p565-1207, where the Artisan answered "resume" to all three
+# orchestrator exits and one waited 5.4 hours for that answer.
+orchestrator_restarts: 2
+
+# Deferred gates come back for review after this many days.
+deferral_review_days: 30
+
+# Occurrences of a lesson before it is proposed as a guardrail.
+evidence_threshold: 3
+
+# Nudge towards a hands-on ticket after this many runs without one.
+hands_on_nudge_runs: 5
+
+# Named path sets that gates and guardrails can apply to. A ticket belongs to
+# every area its files touch; the strictest setting wins. None by default.
+# risk: (low, medium or high) is the area's change-risk floor (ADR 0008,
+# #839): a change to one of its paths is at least that risky, whatever the
+# verifier judged. It raises the risk, never lowers it, and it overrides the
+# generic default that a docs-only change is low.
+# Example:
+#   areas:
+#     billing:
+#       paths: [src/billing/, db/migrations/]
+#       gates: [risk]
+#       risk: high
+areas: {}
+
+# owner/name of the team's Agent standards repo, or empty for none
+# (team_guardrails_repo is still read as its old name). A key left out or empty
+# here takes the value in that repo's .artisan-agent/config.yml before the
+# plugin default.
+agent_standards_repo:
+
+# Multipliers on history-based estimates, keyed by model id; "all" applies to
+# every model without its own key. None by default (1).
+# Example:
+#   estimate_multipliers:
+#     all: 1.1
+#     claude-opus-5-5: 1.3
+estimate_multipliers: {}
+
+# Minimum estimate per ticket, in dollars, keyed by model id; "all" covers a
+# model without its own key. The plan step raises a smaller estimate to its
+# model's minimum before deriving caps (a worker's budget cap is twice the
+# estimate), so a tiny ticket's fixed overhead (skill loading, tdd, a two-axis
+# review) still fits under the cap. Source of the defaults: #54 (a $0.10
+# estimate, a $0.20 cap, about $0.30 real cost on Sonnet, both attempts
+# failed). Sonnet is that $0.30 plus margin, rounded up to $0.50; the others
+# scale by their price ratio to Sonnet (Opus 2x, Fable and Mythos 4x), and Haiku holds at
+# $0.10 because the overhead is a fixed number of turns, not price-bound. Keep
+# a key per model in references/model-prices.json. The retro's calibration
+# lessons may change these, like the multipliers.
+minimum_estimates:
+  claude-fable-5-2: 2.00
+  claude-mythos-5-2: 2.00
+  claude-opus-5-5: 1.00
+  claude-sonnet-5-5: 0.50
+  claude-haiku-5-5: 0.10
+  all: 0.50
+
+# Extra phrases that make an agent ticket's criterion read as needing a person,
+# on top of the list in references/human-checks.md (such as "in game"). The
+# plan step flags such a criterion and won't approve the plan until it is
+# split into a Human check or overridden. None by default.
+# Example:
+#   human_check_phrases: [in the editor, on the console]
+human_check_phrases: []
+
+# Phrases that make a criterion read as needing the running app, a value only
+# obtainable there (#424). The plan step lists such a criterion, per ticket,
+# as a warning (it does not block approval): a headless worker can't meet it,
+# so split it into a Human check or reword it. None by default.
+# Example:
+#   running_app_phrases: [with KSP running, in the editor]
+running_app_phrases: []
+
+# The project's board (#146): the GitHub Project every issue the plugin opens
+# that outlives the run goes on (plan issues, findings, Human checks, rework
+# and split tickets; never gates or worker questions). owner and number name
+# the project (github.com/users/<owner>/projects/<number>); fields_at_filing
+# are the fields whoever files an issue sets, each copied from the ticket the
+# issue came from (a worker may name a finding's own). The plugin never sets
+# Priority or Status. Project setup learns it from docs/agents/issue-tracker.md.
+# Empty, the default: nothing goes on a board.
+# Example:
+#   tracker:
+#     board:
+#       owner: your-login
+#       number: 1
+#       fields_at_filing: [Area]
+# The rules: references/tracker-board.md.
+tracker:
+  board: {}
+
+# Whether runs live on an always-on host.
+host_configured: false
+
+# Where this project's merge gate runs (#343): local or ci. Left empty, the
+# machine's merge_gate (host.json in the individual home) decides; unpinned
+# (auto), it is ci when ci_gate.workflow is recorded, else local. For a
+# project that needs something the CI runners lack (a build only one machine
+# has), set local; with ci, ci_gate.workflow must be recorded.
+merge_gate:
+
+# The merge gate on CI (#139). A machine whose merge_gate (host.json in the
+# individual home) resolves to ci runs no suite after a merge: it pushes the
+# merge commit to a throwaway ci/* branch and dispatches this workflow there.
+# workflow is its file name under .github/workflows (project setup records it
+# and refuses one without a workflow_dispatch trigger); with none, auto gates
+# locally, and a merge_gate pinned to ci can't merge for this project. With no conclusion after
+# timeout_minutes, the run parks (reason ci) until the Artisan clears it.
+# worker_inputs (#194) are the workflow inputs a worker's run on its own
+# branch passes (gh workflow run -f key=value), for a project whose runs
+# should leave jobs out when a worker runs them. Empty, the default, means a
+# worker's run is the gate's own run, so the merge gate can reuse a green one
+# whose tree it would test again; set, the merge gate never reuses it.
+# Example (leave the macOS jobs out of a worker's run):
+#   ci_gate:
+#     worker_inputs:
+#       macos: false
+# runner_wait_minutes (#258) are the waits before each rerun of a gate run
+# whose only jobs that did not pass were cancelled for want of a runner
+# (GitHub's "not acquired by Runner"): one rerun after each wait, each given a
+# fresh timeout_minutes; with them used up the run parks (reason ci). Source:
+# GitHub's hosted macOS arm64 runners went missing for minutes to an hour on
+# 2026-11-17 and 11-18, stalling four gates; the owner's ruling on #258.
+# start_wait_minutes (#386, #461): how long a gate run may wait for a runner
+# to start it. With no runner started by then, or when the push or dispatch
+# fails, the gate gets no CI verdict and parks the run (reason ci), naming the
+# commit; it never runs the suite here in CI's place. Where a worker's full
+# suite runs is a machine setting, not a project one: suite_host in host.json
+# (machine-setup.sh suite-host, #543).
+# poll_seconds (#460): the merge gate's wait between reads of the CI run, 60
+# by default; it grows by half each poll up to four times that while the run
+# goes on. The gate read CI every 20 seconds until the run of
+# dont-be-a-riley p269-1128 used up GitHub's 5000 calls an hour and #156's
+# dispatch failed. rate_limit_threshold: with fewer API calls left than this
+# (default 300) the gate waits for the reset and logs a rate-limited event
+# that wave.sh status shows; a dispatch that fails for the limit parks the
+# run (reason ci). provider (ADR 0007, #539) names the CI provider the merge
+# gate talks to through scripts/ci-provider.sh; a project that names none is
+# on github-actions, the one adapter so far. quarantine_file (#791): a path in
+# the repo, in tests/run.sh's "<file>: <test> #<issue> <why>" format, or in
+# templates/ci/quarantine-check.sh's "<test> <ticket> expires <YYYY-MM-DD>
+# <why>" (#806: a file with a line naming an expiry, as ci.sh build seeds it;
+# or an empty list beside ci.sh build's .artisan-agent/ci/quarantine-check.sh;
+# its new lines expire in 30 days and take names with spaces). When it
+# is set, a gate that goes red and passes on its rerun adds each failing test
+# there on the integration branch, naming the run, ticket and CI run, and
+# files one needs-triage fix ticket per test (or comments on its open one);
+# the end gate packet lists them. Empty: a flaky-test finding, as before.
+ci_gate:
+  provider: github-actions
+  workflow: picker-tests.yml
+  timeout_minutes: 30
+  worker_inputs: {}
+  runner_wait_minutes: [15, 30]
+  start_wait_minutes: 10
+  poll_seconds: 60
+  rate_limit_threshold: 300
+  quarantine_file:
+
+# The merge gate's time limit, in minutes (#200): how long one merge gate
+# may take. The plan step says so in one line when the expected CI minutes
+# per merge are over it, and the retro when the run's median gate was; it
+# proposes a ticket to bring the gate back under. Nothing refuses, blocks or
+# fails over it. Source: the Artisan's ruling, 2026-11-14 (#185 was deferred
+# until "CI wall time back above 6 minutes").
+merge_gate_minutes_limit: 6
+
+# The release skip (#168). On the merge gate on CI, a merge whose changes since
+# the newest green run of the gate workflow (on a commit the merge descends
+# from) are all in this list is recorded green without dispatching CI; the
+# record names that run. Shell globs, where * crosses /; read in order, the
+# last pattern to match a path decides, and a leading ! means "never skip on
+# this". Empty by default: every merge runs CI. Never skips an ordinary
+# ticket in practice, because a ticket changes scripts, tests or skills.
+# Example (a plugin's release: version files and the changelog). Put the
+# plugin's own files after "!plugins/*", or that pattern denies them:
+#   merge_gate_skip_paths:
+#     - "*.md"
+#     - "!plugins/*"
+#     - plugins/my-plugin/CHANGELOG.md
+#     - plugins/my-plugin/.claude-plugin/plugin.json
+#     - .claude-plugin/marketplace.json
+merge_gate_skip_paths: []
+
+# How to capture one step of a user journey from a running build (#323), for
+# the design stage and build. A shell command run by scripts/capture.sh in
+# the repo root, with ARTISAN_CAPTURE_STEP (the step's name) and
+# ARTISAN_CAPTURE_DIR (the folder) set. A command that writes a file into the
+# folder (a screenshot) has captured that file; one that writes none but
+# prints output (a CLI) is captured as a transcript, <step>.txt, holding the
+# command and its output. Project setup proposes one from the project type,
+# runs it once and records it only if it captured something; a recorded one
+# is kept on a rerun. Empty means the product has no capture yet.
+# Examples:
+#   capture_command: npx playwright test e2e/capture.spec.ts --grep "$ARTISAN_CAPTURE_STEP"
+#   capture_command: ./bin/mycli "$ARTISAN_CAPTURE_STEP" --help
+capture_command:
+
+# A shell command run once in every new integration, worker, verifier,
+# hands-on and end-gate worktree, with the worktree as its working directory and
+# ARTISAN_MAIN set to the main checkout, so the worktree has its dependencies
+# (a worktree is a bare checkout; node_modules is not in git). If it fails the
+# attempt fails with the reason "setup" and the command's stderr tail, not a red
+# test. Empty means nothing runs. Setup offers a default for a Node project.
+# A run reads it, and worktree_setup_timeout, from its plan's config first, so
+# `state.sh override <run> worktree_setup ...` changes it for one run (#252).
+# Examples:
+#   worktree_setup: npm ci --prefer-offline
+#   worktree_setup: ln -s "$ARTISAN_MAIN/node_modules" node_modules
+worktree_setup:
+
+# The longest worktree_setup may run, in seconds (#181). A command still
+# running then (a hung npm ci) has its whole process group killed, and the
+# attempt fails with the reason "setup", "setup timeout after <n>s" and its
+# stderr tail.
+worktree_setup_timeout: 900
+
+# Runtime folders in the main checkout that sessions may write (#191). The
+# main-checkout guard (guard/protect.sh main-edit) refuses Edit and Write in
+# the main checkout unless the path is git-ignored or under one of these
+# directories: paths relative to the repo root, each ending in /. Compared
+# after resolving .. and symlinks, so a path that only names a listed folder
+# on its way out of it is still refused. For runtime files only (result
+# files, logs), never source: anything written here skips the worktree, the
+# review and the merge gate. Empty means none.
+# Example (a folder kept untracked but not ignored, so /move-session carries it):
+#   main_checkout_runtime: [.claude/orchestrator/]
+main_checkout_runtime: []
+
+# The end of a run (#393). auto_merge: true has end-gate.sh finish merge the
+# run's cut PRs into the default branch itself, in stack order, the way
+# end-gate.sh prs prints the steps (#271): each PR merged with a merge commit
+# and its branch kept, the next PR retargeted to the default branch, and the
+# merged branches deleted only once the whole stack is in; then the run ends.
+# A merge that fails (a conflict, a required check red, branch protection)
+# stops it there: the PRs after it stay open, finish names the PR and the
+# reason, and the run does not end until finish runs again. For a project
+# where the Artisan is the only one a change affects. Off, the default, merges
+# nothing: the Artisan merges the PRs by hand.
+#
+# advisory_skills: other plugins' skills that review the whole run merged
+# (#320). end-gate.sh open runs each one as a headless session in the
+# integration worktree, over git diff <integration base>...<integration branch>,
+# and puts its reply in the packet as a numbered advisory section, which triage
+# can turn into tickets. Each run is capped at advisory_budget_usd dollars (or
+# what is left of the run's budget, when less; its cost counts in the run's
+# spend) and advisory_timeout_minutes minutes. An advisory review never holds
+# the gate and records no check: one that fails, overruns or hits its budget
+# shows as not run in its section, and the gate opens all the same. Empty runs
+# none.
+# Example:
+#   advisory_skills: [codezempic:thicc-check]
+end_gate:
+  auto_merge: false
+  # The command that tags and publishes a release, run at the merged default
+  # branch after 'approve, merge and release' (#861). Empty: no release step.
+  release_command:
+  advisory_skills: []
+  advisory_budget_usd: 1.00
+  advisory_timeout_minutes: 10
+
+# The page-script check for a ticket whose diff changes an HTML page (#268). Empty
+# runs the built-in check: the verifier loads each changed page's scripts in node
+# against a stub document and window and fails on a syntax or top-level error
+# (a duplicate const). A command here runs instead, with bash in the verifier's
+# checkout and the changed pages, one per line, in ARTISAN_PAGE_FILES; a non-zero
+# exit fails the ticket. Tickets that change no HTML run no page check.
+# Example:
+#   page_check_command: npx playwright test e2e/pages.spec.ts
+page_check_command:
+
+# Test selection (ADR 0008, #793): whether a change runs its test selection in
+# place of the full suite. on (the default) runs it, shadow computes it and
+# compares it with the full suite's results without gating on it, off always
+# runs the full suite. It takes effect only with a selected_tests_command;
+# with none, every stage runs the full suite.
+test_selection: on
+
+# A command that runs a given list of test files, the project's suite limited
+# to those files (#837). The test files, each shell-quoted and space-separated,
+# replace {tests}; a command without {tests} gets them appended. Project setup
+# drafts it from the recorded suite and proves it: a broken test inside the
+# selection fails it, and a selection of one test runs only that test. Empty
+# means none is recorded, and every stage runs the full suite. The pipeline
+# never guesses a runner. A worker's hand-in (worker-suite.sh) runs the floor
+# of its change through it in place of the full suite (#838); an empty floor
+# skips the stage as "no tests selected".
+# Example:
+#   selected_tests_command: bash plugins/artisan-agent/tests/run.sh -j 8 --files {tests}
+selected_tests_command:
+
+# Where the full suite writes its per-test results, for shadow mode (ADR 0008,
+# #846): a path or glob, relative to the project's root, of JUnit XML files
+# (the one format read), each test giving its file, outcome and time. In shadow
+# mode a stage compares the selection it would have run with them, and a failed
+# test outside it is a shadow miss. Empty means none is recorded: shadow mode
+# says "not measured" in place of a comparison. The suite's own command must
+# write them; the pipeline adds no flag to it.
+# Example:
+#   test_results: reports/junit/*.xml
+test_results:
