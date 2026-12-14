@@ -254,7 +254,7 @@ merge_gate:
 # the end gate packet lists them. Empty: a flaky-test finding, as before.
 ci_gate:
   provider: github-actions
-  workflow:
+  workflow: picker-tests.yml
   timeout_minutes: 30
   worker_inputs: {}
   runner_wait_minutes: [15, 30]
