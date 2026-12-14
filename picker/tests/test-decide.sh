@@ -182,6 +182,63 @@ for bad in "a a" "Lint lint" "a.b" "1a" "a;b"; do
   else pass=$((pass + 1)); echo "ok   --jobs '$bad' is refused"; fi
 done
 
+echo "# Probes: one per key the plan puts on the pool under overflow mode on (docs/adr/0003)"
+# check_line NAME KEY EXPECTED_VALUE -- decide.sh arguments...
+# Checks one output line exactly; a JSON value is compared as JSON.
+check_line() {
+  local name=$1 key=$2 want=$3; shift 4
+  local out got
+  out=$("$decide" "$@" 2>&1)
+  got=$(sed -n "s/^$key=//p" <<<"$out")
+  if [ "$got" = "$want" ] || jq -en --argjson got "${got:-null}" --argjson want "$want" '$got == $want' >/dev/null 2>&1; then
+    pass=$((pass + 1)); echo "ok   $name"
+  else
+    fail=$((fail + 1))
+    echo "FAIL $name"
+    echo "     want $key=$want"
+    echo "     got  $key=$got"
+    sed 's/^/     | /' <<<"$out"
+  fi
+}
+on=(--settings "$S/overflow-on.json")
+check_line "overflow on, 2 idle, 3 jobs -> probes for the 2 pool keys" probes '["lint","unit"]' \
+  -- "${pub[@]}" --runners "$R/idle.json" "${on[@]}" --jobs "lint unit e2e"
+check_line "overflow on, 2 idle, 2 jobs -> a probe each" probes '["a","b"]' \
+  -- "${priv[@]}" --runners "$R/idle.json" "${on[@]}" --jobs "a b"
+check_line "overflow on, all busy -> no probes" probes '[]' \
+  -- "${pub[@]}" --runners "$R/all-busy.json" "${on[@]}" --jobs "a b"
+check_line "fork pull request, overflow on, idle -> no probes" probes '[]' \
+  -- --visibility public --fork true --deploy false --runners "$R/idle.json" "${on[@]}" --jobs "a b"
+check_line "deploy, overflow on, idle -> no probes" probes '[]' \
+  -- --visibility private --fork false --deploy true --runners "$R/idle.json" "${on[@]}" --jobs "a b"
+check_line "forced pool, overflow on, idle -> no probes" probes '[]' \
+  -- "${pub[@]}" --runners "$R/idle.json" "${on[@]}" --force pool --jobs "a b"
+check_line "forced fallback -> no probes" probes '[]' \
+  -- "${pub[@]}" --runners "$R/idle.json" "${on[@]}" --force fallback --jobs "a b"
+check_line "pool offline -> no probes" probes '[]' \
+  -- "${pub[@]}" --runners "$R/offline.json" "${on[@]}" --jobs "a b"
+check_line "status unreadable -> no probes" probes '[]' \
+  -- "${pub[@]}" --runners-error "gh: HTTP 502" "${on[@]}" --jobs "a b"
+
+echo "# Probe deadline: the repo's CI_PROBE_WAIT_MINUTES, else ci-shared's probe_wait_minutes, else 3"
+idle_on=("${pub[@]}" --runners "$R/idle.json" --jobs "a b c")
+check_line "settings 5 -> 5"                    probe_wait_minutes 5 -- "${idle_on[@]}" --settings "$S/probe-wait-5.json"
+check_line "settings 5 -> from ci-shared"       probe_wait_from ci-shared -- "${idle_on[@]}" --settings "$S/probe-wait-5.json"
+check_line "settings 5, repo 7 -> 7"            probe_wait_minutes 7 -- "${idle_on[@]}" --settings "$S/probe-wait-5.json" --repo-probe-wait 7
+check_line "settings 5, repo 7 -> from repo"    probe_wait_from repo -- "${idle_on[@]}" --settings "$S/probe-wait-5.json" --repo-probe-wait 7
+check_line "settings 5, repo blank -> 5"        probe_wait_minutes 5 -- "${idle_on[@]}" --settings "$S/probe-wait-5.json" --repo-probe-wait ""
+check_line "no probe_wait_minutes -> default 3" probe_wait_minutes 3 -- "${idle_on[@]}" "${on[@]}"
+check_line "no probe_wait_minutes -> built-in"  probe_wait_from built-in -- "${idle_on[@]}" "${on[@]}"
+check_line "settings unreadable -> 3, says why" probe_wait_from "built-in; ci-shared's settings unreadable" -- "${idle_on[@]}" --settings "$S/not-json.txt"
+check_line "settings 'soon' -> 3"               probe_wait_minutes 3 -- "${idle_on[@]}" --settings "$S/probe-wait-invalid.json"
+check_line "settings 'soon' -> says why"        probe_wait_from "built-in; ci-shared's probe_wait_minutes 'soon' isn't a whole number of minutes from 1 to 30" \
+  -- "${idle_on[@]}" --settings "$S/probe-wait-invalid.json"
+check_line "settings 90 -> 3"                   probe_wait_minutes 3 -- "${idle_on[@]}" --settings "$S/probe-wait-too-long.json"
+check_line "repo 'x' -> 3, says why"            probe_wait_from "built-in; the repo's CI_PROBE_WAIT_MINUTES 'x' isn't a whole number of minutes from 1 to 30" \
+  -- "${idle_on[@]}" --settings "$S/probe-wait-5.json" --repo-probe-wait x
+check_line "repo 0 -> 3"                        probe_wait_minutes 3 -- "${idle_on[@]}" --settings "$S/probe-wait-5.json" --repo-probe-wait 0
+check_line "repo 30 -> 30"                      probe_wait_minutes 30 -- "${idle_on[@]}" --repo-probe-wait 30
+
 echo "# Outputs"
 out=$("$decide" "${priv[@]}" --runners "$R/all-busy.json" --repo-size ubicloud-standard-4)
 for want in 'choice=pool' 'pool=true' 'fallback="ubicloud-standard-4"' 'overflow=off' 'fallback_size=ubicloud-standard-4 (repo)'; do
