@@ -1,0 +1,47 @@
+# Probes for the runner picker's re-check (docs/adr/0003). Never run by hand: the pick job of a
+# caller's run starts this workflow with the caller's CI_SHARED_PROBE_TOKEN, one probe per key its
+# plan puts on the pool, and the re-check reads this run's jobs and cancels it once it has decided.
+#
+# Each probe holds its pool runner until then, so p started probes prove p runners free at once.
+# Probes run here, in a run of their own, because a caller's `needs: pick` waits for every job of the
+# called workflow, and GitHub can't cancel one queued job: a probe in the caller's run that never
+# started would hold the caller's jobs for up to 24 hours. Cancelling this run drops its queued probes.
+name: Probes
+run-name: Probes ${{ inputs.probe_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      probe_id:
+        description: The picker call's probe id; the re-check finds this run by its name.
+        required: true
+        type: string
+      keys:
+        description: The plan's pool keys to probe, as a JSON list, in the caller's order.
+        required: true
+        type: string
+      hold_until:
+        description: Unix time after which a probe lets go even if the re-check never cancels this run.
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  probe:
+    name: Probe ${{ matrix.key }} (${{ inputs.probe_id }})
+    strategy:
+      fail-fast: false
+      matrix:
+        key: ${{ fromJSON(inputs.keys) }}
+    # The pool's labels, as in picker/decide.sh's POOL_LABEL. The probe runs no code from any caller.
+    runs-on: [self-hosted, home-wsl]
+    timeout-minutes: 40
+    steps:
+      - name: Hold this runner until the re-check cancels this run
+        env:
+          HOLD_UNTIL: ${{ inputs.hold_until }}
+        run: |
+          [[ $HOLD_UNTIL =~ ^[0-9]+$ ]] || HOLD_UNTIL=0
+          echo "Holding $RUNNER_NAME until the re-check cancels this run, or $(date -u -d "@$HOLD_UNTIL" +%H:%M:%SZ) at the latest."
+          while [ "$(date +%s)" -lt "$HOLD_UNTIL" ]; do sleep 5; done

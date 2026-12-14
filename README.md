@@ -57,7 +57,9 @@ A key is a job key as GitHub writes one: a letter or `_`, then letters, digits, 
 **The status token** `RUNNER_STATUS_TOKEN` is a fine-grained token for the `watsonsoft` organization with two permissions:
 
 - organization "Self-hosted runners: read", to list the pool's runners;
-- repository "Actions: read" on all repositories, so the re-check of per-job routing ([ADR 0003](docs/adr/0003-per-job-routing-confirmed-by-probes.md)) can read the run's job states and see which probes have started. A reusable workflow can't grant itself this permission. Every caller grants only `contents: read`, so the token carries it.
+- repository "Actions: read" on all repositories, so the re-check of per-job routing ([ADR 0003](docs/adr/0003-per-job-routing-confirmed-by-probes.md)) can read the probe run's job states and see which probes have started. A reusable workflow can't grant itself this permission. Every caller grants only `contents: read`, so the token carries it.
+
+**The probe token** `CI_SHARED_PROBE_TOKEN` is a fine-grained token limited to `watsonsoft/ci-shared`, with repository "Actions: read and write". When a plan splits under overflow mode, the pick uses it to start a run of [`probe.yml`](.github/workflows/probe.yml) with one probe per pool key, and the re-check uses it to cancel that run once it has decided. The probes run in ci-shared, not the caller's run, so a probe that never starts can't hold the caller's jobs. Set it in each caller repo; `secrets: inherit` passes it, and a caller that lists its secrets adds `CI_SHARED_PROBE_TOKEN: ${{ secrets.CI_SHARED_PROBE_TOKEN }}`. Without it the re-check keeps the plan as picked and the job summary warns.
 
 **The rule** ([`picker/decide.sh`](picker/decide.sh)):
 
