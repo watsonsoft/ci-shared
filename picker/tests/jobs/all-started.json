@@ -1,0 +1,23 @@
+{
+  "total_count": 3,
+  "jobs": [
+    {
+      "name": "Probe lint (cd34)",
+      "status": "queued",
+      "conclusion": null,
+      "runner_name": null
+    },
+    {
+      "name": "Probe lint (ab12)",
+      "status": "in_progress",
+      "conclusion": null,
+      "runner_name": "pool-1"
+    },
+    {
+      "name": "Probe unit (ab12)",
+      "status": "in_progress",
+      "conclusion": null,
+      "runner_name": "pool-2"
+    }
+  ]
+}
