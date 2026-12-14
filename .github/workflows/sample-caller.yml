@@ -48,3 +48,40 @@ jobs:
       - env:
           FALLBACK: ${{ needs.pick.outputs.fallback }}
         run: echo "A deploy job runs on $FALLBACK, never the pool. Ran on $RUNNER_NAME." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # A multi-job caller: it names its jobs, most important first, and each reads its runner from the
+  # routing plan. A matrix job takes one plan key per shard.
+  pick-plan:
+    uses: ./.github/workflows/runner-picker.yml
+    secrets: inherit
+    with:
+      force: ${{ inputs.force != 'auto' && inputs.force || '' }}
+      jobs: lint shard-1 shard-2
+
+  lint:
+    name: Lint (on its planned runner)
+    needs: pick-plan
+    runs-on: ${{ fromJSON(needs.pick-plan.outputs.plan).lint }}
+    timeout-minutes: 10
+    steps:
+      - name: Show where this job ran
+        env:
+          PLANNED: ${{ toJSON(fromJSON(needs.pick-plan.outputs.plan).lint) }}
+        run: |
+          echo "lint ran on $RUNNER_NAME ($RUNNER_ENVIRONMENT). Planned: $PLANNED." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  shards:
+    name: Shard ${{ matrix.shard }} (on its planned runner)
+    needs: pick-plan
+    strategy:
+      matrix:
+        shard: [1, 2]
+    runs-on: ${{ fromJSON(needs.pick-plan.outputs.plan)[format('shard-{0}', matrix.shard)] }}
+    timeout-minutes: 10
+    steps:
+      - name: Show where this shard ran
+        env:
+          PLANNED: ${{ toJSON(fromJSON(needs.pick-plan.outputs.plan)[format('shard-{0}', matrix.shard)]) }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          echo "shard-$SHARD ran on $RUNNER_NAME ($RUNNER_ENVIRONMENT). Planned: $PLANNED." | tee -a "$GITHUB_STEP_SUMMARY"

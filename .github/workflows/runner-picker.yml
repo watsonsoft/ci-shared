@@ -11,6 +11,20 @@
 #       needs: pick
 #       runs-on: ${{ fromJSON(needs.pick.outputs.fallback) }}
 #
+# A caller with several jobs can name them, in priority order, and read each job's runner from the
+# routing plan (docs/adr/0003):
+#
+#     pick:
+#       uses: watsonsoft/ci-shared/.github/workflows/runner-picker.yml@v1
+#       with:
+#         jobs: lint unit e2e
+#     lint:
+#       needs: pick
+#       runs-on: ${{ fromJSON(needs.pick.outputs.plan).lint }}
+#
+# With overflow mode on, the first k jobs get the pool, k being the idle pool runners, and the rest
+# the fallback. Otherwise every job goes where runner points.
+#
 # The rule lives in picker/decide.sh: a fork pull request or a deploy job goes to the fallback;
 # otherwise the pool when any pool runner is online (the job waits if all are busy, unless overflow
 # mode is on); otherwise the fallback. The fallback is GitHub-hosted for a public repo and Ubicloud
@@ -40,6 +54,10 @@ on:
         description: pool or fallback, to validate a repo on one path. A fork pull request or deploy still gets the fallback.
         type: string
         default: ''
+      jobs:
+        description: The caller's job keys, space-separated, most important first; each gets a runner in the plan output. With overflow mode on, the first ones get the idle pool runners.
+        type: string
+        default: ''
     secrets:
       RUNNER_STATUS_TOKEN:
         description: Fine-grained token with organization "Self-hosted runners read". Without it the job gets the fallback.
@@ -57,6 +75,9 @@ on:
       reason:
         description: Why.
         value: ${{ jobs.pick.outputs.reason }}
+      plan:
+        description: "The routing plan: JSON mapping each key in jobs to its runner, for fromJSON(needs.pick.outputs.plan).<key> in runs-on. {} without jobs."
+        value: ${{ jobs.pick.outputs.plan }}
 
 permissions:
   contents: read
@@ -72,6 +93,7 @@ jobs:
       fallback: ${{ steps.decide.outputs.fallback }}
       pool: ${{ steps.decide.outputs.pool }}
       reason: ${{ steps.decide.outputs.reason }}
+      plan: ${{ steps.decide.outputs.plan }}
     steps:
       # The decision script at exactly the version the caller pinned.
       - name: Fetch the decision script
@@ -97,6 +119,7 @@ jobs:
           OLD_SIZE_INPUT: ${{ inputs.fallback-size }}
           REPO_SIZE: ${{ vars.CI_FALLBACK_SIZE }}
           FORCE: ${{ inputs.force }}
+          JOBS: ${{ inputs.jobs }}
           REPO_OVERFLOW: ${{ vars.CI_OVERFLOW }}
           PICKER: ${{ job.workflow_ref }}
         run: |
@@ -110,7 +133,7 @@ jobs:
           done
           args=(--visibility "$VISIBILITY" --fork "$FORK" --deploy "$DEPLOY"
                 --settings "$tmp/settings.json" --repo-overflow "$REPO_OVERFLOW"
-                --repo-size "$REPO_SIZE" --force "$FORCE")
+                --repo-size "$REPO_SIZE" --force "$FORCE" --jobs "$JOBS")
           if [ -z "$STATUS_TOKEN" ]; then
             args+=(--runners-error "RUNNER_STATUS_TOKEN isn't set in this repo")
           elif GH_TOKEN=$STATUS_TOKEN gh api "orgs/$ORG/actions/runners?per_page=100" > "$tmp/runners.json" 2> "$tmp/runners.err"; then
@@ -129,6 +152,13 @@ jobs:
             echo "$(get reason)."
             echo
             echo "runs-on: \`$(get runner)\` · fallback: $(get fallback_size) · overflow mode: $(get overflow) · picker: \`$PICKER\`"
+            if [ "$(get plan)" != '{}' ]; then
+              echo
+              echo "| Job | Runner | Why |"
+              echo "| --- | --- | --- |"
+              jq -nr --argjson plan "$(get plan)" --argjson why "$(get plan_why)" '
+                $plan | to_entries[] | "| `\(.key)` | `\(.value | tojson)` | \($why[.key]) |"'
+            fi
             if [ -n "$OLD_SIZE_INPUT" ]; then
               echo
               echo "**Note:** the \`fallback-size: $OLD_SIZE_INPUT\` input is ignored since v1.1.0. Set the repo variable \`CI_FALLBACK_SIZE\` instead (the owner's \`ci-fallback-size\` command)."
