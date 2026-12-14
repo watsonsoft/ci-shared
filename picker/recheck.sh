@@ -7,26 +7,38 @@
 # completed on a runner. If p of the n probes have started, the first p keys in probes keep the pool
 # and the rest move to the fallback: a started probe proves a free runner, and any runner can take
 # any job. When no probe has started, the run's own choice (runner, pool, choice) moves to the
-# fallback too. When the probe run couldn't be started, or its job states can't be read, the plan
+# fallback too.
+#
+# With overflow mode off, a late probe moves its key only if a fresh runner list shows the pool
+# offline (no pool runner online). A pool that is online but busy is waited for: the late keys stay
+# on the pool. Without a runner list yet, the plan stands and nothing is settled; with one that can't
+# be read, the plan stands and a warning says why. Overflow mode on reads no runner list.
+#
+# When the probe run couldn't be started, or its job states can't be read, the plan
 # stands as picked and a warning says why.
 #
 # The workflow calls this on every poll until it prints settled=true or the deadline
-# (probe_wait_minutes in the decision) passes; the last output is the answer.
+# (probe_wait_minutes in the decision) passes. With overflow mode off and probes still late at the
+# deadline, it calls once more with the runner list. The last output is the answer.
 #
 # Usage:
 #   recheck.sh --decision FILE --probe-id ID
 #              [--states FILE | --states-error MESSAGE | --probe-run-error MESSAGE]
+#              [--runners FILE | --runners-error MESSAGE]
 #
 # The decision FILE is decide.sh's output. Probes are the jobs named "Probe KEY (ID)"; ID is this
 # picker call's probe id, which also names its probe run. The states FILE is a response from GET
 # /repos/{repo}/actions/runs/{run_id}/jobs for the probe run ({"jobs": [...]}, pages joined), or
-# {"jobs": []} while the run isn't listed yet. With no probes, no states are needed.
+# {"jobs": []} while the run isn't listed yet. With no probes, no states are needed. The runners FILE is
+# a response from GET /orgs/{org}/actions/runners, as for decide.sh.
 # Prints the decision's GITHUB_OUTPUT lines as re-checked, then started (probes started), settled
 # (true when nothing more can change), recheck (what the re-check found, for the summary; empty
 # with no probes or a warning) and warning (empty unless the probe run couldn't be started or read).
 set -euo pipefail
 
+POOL_LABEL=home-wsl  # as in decide.sh
 decision='' probe_id='' states='' states_error='' probe_run_error='' have_states=false
+runners='' runners_error=''
 while [ $# -gt 0 ]; do
   case $1 in
     --decision) decision=$2 ;;
@@ -34,6 +46,8 @@ while [ $# -gt 0 ]; do
     --states) states=$2; have_states=true ;;
     --states-error) states_error=$2; have_states=true ;;
     --probe-run-error) probe_run_error=$2; have_states=true ;;
+    --runners) runners=$2 ;;
+    --runners-error) runners_error=$2 ;;
     *) echo "recheck.sh: unknown argument $1" >&2; exit 2 ;;
   esac
   shift 2
@@ -64,23 +78,47 @@ if [ "$n" -gt 0 ]; then
                  | .name] as $running
         | [$probes[] | select(("Probe \(.) (\($id))") as $name | $running | index($name))] | length' "$states")
     moved=$(jq -c --argjson p "$started" '.[$p:]' <<<"$probes")
-    if [ "$started" -eq "$n" ]; then
+    names=$(jq -r 'if length < 2 then .[0] // "" else "\(.[:-1] | join(", ")) and \(.[-1])" end' <<<"$moved")
+    count=$(( n - started ))
+    so_far="$started of $n probes started within $minutes minutes"
+    move=false offline=''
+    if [ "$count" -eq 0 ]; then
       recheck="$n of $n probes started, so the plan stands"
-    else
+    elif [ "${d[overflow]:-}" != off ]; then
+      move=true settled=false
+    elif [ -n "$runners_error" ]; then
+      :
+    elif [ -z "$runners" ]; then
       settled=false
-      names=$(jq -r 'if length == 1 then .[0] else "\(.[:-1] | join(", ")) and \(.[-1])" end' <<<"$moved")
-      recheck="$started of $n probes started within $minutes minutes, so $names moved to the fallback"
-      why="only $started of $n probes started within $minutes minutes; fallback is $fallback_size"
+    elif ! counts=$(jq -er --arg label "$POOL_LABEL" '
+          [.runners[] | select(any(.labels[]; .name == $label))]
+          | "\(map(select(.status == "online")) | length) \(length)"' "$runners" 2>/dev/null); then
+      runners_error=$(jq -r '.message // empty' "$runners" 2>/dev/null || true)
+      [ -n "$runners_error" ] || runners_error="the response is not a runner list"
+    else
+      read -r online registered <<<"$counts"
+      if [ "$online" -eq 0 ]; then
+        move=true offline=" and the pool is offline (0 of $registered pool runners online)"
+      else
+        stay="stays on the pool and waits"; [ "$count" -eq 1 ] || stay="stay on the pool and wait"
+        recheck="$so_far, but the pool is online, so $names $stay for a runner (overflow mode off)"
+      fi
+    fi
+    [ -z "$runners_error" ] || [ "$count" -eq 0 ] || \
+      warning="couldn't read a fresh runner list ($runners_error), so the plan stands as picked"
+    if $move; then
+      recheck="$so_far$offline, so $names moved to the fallback"
+      why="only $so_far$offline; fallback is $fallback_size"
       plan=$(jq -c --argjson moved "$moved" --argjson fallback "$fallback" \
         'with_entries(if (.key as $k | $moved | index($k)) then .value = $fallback else . end)' <<<"$plan")
       plan_why=$(jq -c --argjson moved "$moved" --arg why "$why" \
         'with_entries(if (.key as $k | $moved | index($k)) then .value = $why else . end)' <<<"$plan_why")
       if [ "$started" -eq 0 ]; then
         choice=fallback runner=$fallback pool=false
-        reason="$reason at the pick, but none of the $n probes started within $minutes minutes; fallback is $fallback_size"
+        reason="$reason at the pick, but none of the $n probes started within $minutes minutes$offline; fallback is $fallback_size"
       else
-        count=$(( n - started )); jobs_word='jobs'; [ "$count" -eq 1 ] && jobs_word='job'
-        reason="$reason; the re-check moved $count $jobs_word to the fallback ($started of $n probes started within $minutes minutes)"
+        jobs_word='jobs'; [ "$count" -eq 1 ] && jobs_word='job'
+        reason="$reason; the re-check moved $count $jobs_word to the fallback ($so_far$offline)"
       fi
     fi
   fi

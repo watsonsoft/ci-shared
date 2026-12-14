@@ -220,6 +220,14 @@ check_line "pool offline -> no probes" probes '[]' \
 check_line "status unreadable -> no probes" probes '[]' \
   -- "${pub[@]}" --runners-error "gh: HTTP 502" "${on[@]}" --jobs "a b"
 
+off=(--settings "$S/overflow-off.json")
+check_line "overflow off, idle pool -> every pool key probed" probes '["a","b","c"]' \
+  -- "${pub[@]}" --runners "$R/idle.json" "${off[@]}" --jobs "a b c"
+check_line "overflow off, all busy -> every pool key probed" probes '["a","b"]' \
+  -- "${priv[@]}" --runners "$R/all-busy.json" "${off[@]}" --jobs "a b"
+check_line "forced pool, overflow off, busy -> no probes" probes '[]' \
+  -- "${pub[@]}" --runners "$R/all-busy.json" "${off[@]}" --force pool --jobs "a b"
+
 echo "# Probe deadline: the repo's CI_PROBE_WAIT_MINUTES, else ci-shared's probe_wait_minutes, else 3"
 idle_on=("${pub[@]}" --runners "$R/idle.json" --jobs "a b c")
 check_line "settings 5 -> 5"                    probe_wait_minutes 5 -- "${idle_on[@]}" --settings "$S/probe-wait-5.json"
@@ -312,6 +320,32 @@ check_recheck "outputs keep fallback"                 "$tmp/both" fallback "$U" 
 if "$recheck" --decision "$tmp/split" --probe-id ab12 >/dev/null 2>&1; then
   fail=$((fail + 1)); echo "FAIL probes without --states or --states-error is accepted"
 else pass=$((pass + 1)); echo "ok   probes without --states or --states-error is refused"; fi
+
+echo "# Re-check with overflow mode off: a late probe moves its key only if the pool has gone offline"
+"$decide" "${pub[@]}" --runners "$R/all-busy.json" "${off[@]}" --jobs "lint unit" > "$tmp/wait"
+late=(--states "$J/none-started.json")
+busy=("${late[@]}" --runners "$R/all-busy.json")
+gone=("${late[@]}" --runners "$R/offline.json")
+check_recheck "off, late, pool busy -> keeps the pool"   "$tmp/wait" plan "{\"lint\":$P,\"unit\":$P}" -- "${busy[@]}"
+check_recheck "off, late, pool busy -> runner stays pool" "$tmp/wait" runner "$P" -- "${busy[@]}"
+check_recheck "off, late, pool busy -> settled"          "$tmp/wait" settled true -- "${busy[@]}"
+check_recheck "off, late, pool busy -> says so"          "$tmp/wait" recheck \
+  "~0 of 2 probes started within 3 minutes, but the pool is online, so lint and unit stay on the pool" -- "${busy[@]}"
+check_recheck "off, one late, pool busy -> keeps the pool" "$tmp/wait" plan "{\"lint\":$P,\"unit\":$P}" \
+  -- --states "$J/second-started.json" --runners "$R/busy-and-offline.json"
+check_recheck "off, late, pool offline -> fallback"      "$tmp/wait" plan "{\"lint\":$G,\"unit\":$G}" -- "${gone[@]}"
+check_recheck "off, late, pool offline -> runner is the fallback" "$tmp/wait" runner "$G" -- "${gone[@]}"
+check_recheck "off, late, pool offline -> says why"      "$tmp/wait" plan_why "~the pool is offline" -- "${gone[@]}"
+check_recheck "off, late, pool offline -> reason says why" "$tmp/wait" reason "~the pool is offline" -- "${gone[@]}"
+check_recheck "off, late, no runner list yet -> plan stands" "$tmp/wait" plan "{\"lint\":$P,\"unit\":$P}" -- "${late[@]}"
+check_recheck "off, late, no runner list yet -> not settled" "$tmp/wait" settled false -- "${late[@]}"
+check_recheck "off, late, runner list failed -> plan stands" "$tmp/wait" plan "{\"lint\":$P,\"unit\":$P}" \
+  -- "${late[@]}" --runners-error "gh: HTTP 502"
+check_recheck "off, late, runner list failed -> warns"   "$tmp/wait" warning \
+  "~couldn't read a fresh runner list (gh: HTTP 502), so the plan stands as picked" -- "${late[@]}" --runners-error "gh: HTTP 502"
+check_recheck "off, late, runner list is an error body -> warns" "$tmp/wait" warning "~Bad credentials" \
+  -- "${late[@]}" --runners "$R/bad-credentials.json"
+check_recheck "on, late, pool busy -> still moves"       "$tmp/both" plan "{\"lint\":$U,\"unit\":$U}" -- "${busy[@]}"
 
 echo "# Outputs"
 out=$("$decide" "${priv[@]}" --runners "$R/all-busy.json" --repo-size ubicloud-standard-4)

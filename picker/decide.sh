@@ -21,9 +21,10 @@
 # on: then the first k keys get the pool, k being the idle pool runners, and the rest the fallback.
 # With overflow mode off every key goes to the pool, as the run does. Without --jobs the plan is {}.
 #
-# Probes (docs/adr/0003): a plan split under overflow mode on lists its pool keys, in order, as the
-# probes the workflow queues on the pool and recheck.sh watches; every other choice lists none, so a
-# fork pull request, a deploy or a forced choice never probes. The re-check's deadline is
+# Probes (docs/adr/0003): a plan with keys on the pool lists them, in order, as the probes the
+# workflow queues on the pool and recheck.sh watches, whatever overflow mode says. A forced choice
+# lists none, and neither does a choice of the fallback, so a fork pull request or a deploy never
+# probes. The re-check's deadline is
 # --repo-probe-wait (the repo's CI_PROBE_WAIT_MINUTES) when given, else the settings file's
 # probe_wait_minutes, else 3; a value that isn't a whole number of minutes from 1 to 30 gives 3 and
 # says why.
@@ -155,7 +156,7 @@ choose() { # choose pool|fallback REASON [POOL_KEYS POOL_WHY FALLBACK_WHY]
   echo "probe_wait_minutes=$probe_wait"
   echo "probe_wait_from=$probe_wait_from"
   echo "reason=$2"
-  # Probes only for a plan split under overflow mode on; every other choice is final at pick time.
+  # Probes for the pool keys the picker chose itself; a forced choice is final at pick time.
   if $probe_plan; then probe=$pool_keys; fi
   printf '%s\n' ${keys[@]+"${keys[@]}"} | jq -crRn \
     --argjson k "$pool_keys" --argjson pool "$pool_runner" --argjson fallback "$fallback_runner" \
@@ -173,6 +174,7 @@ to_fallback() { choose fallback "$1; fallback is $fallback_name"; }
 [ "$deploy" = true ] && to_fallback "a deploy job never runs on the pool"
 [ "$force" = fallback ] && to_fallback "forced onto the fallback by the caller"
 [ "$force" = pool ] && choose pool "forced onto the pool by the caller (waits for a pool runner)"
+probe_plan=true
 
 # Pool status from the runner-list response.
 if [ -n "$runners_error" ]; then
@@ -190,7 +192,6 @@ registered=$(jq --arg label "$POOL_LABEL" '[.runners[] | select(any(.labels[]; .
 
 [ "$online" -eq 0 ] && to_fallback "the pool is offline (0 of $registered pool runners online)"
 if [ "$idle" -gt 0 ] && [ "$overflow" = on ]; then
-  probe_plan=true
   choose pool "$idle of $online pool runners idle" "$idle" \
     "one of the $idle idle pool runners (of $online online)" \
     "$idle of $online pool runners idle and overflow mode on ($overflow_from), so only the first $idle jobs get the pool; fallback is $fallback_name"
