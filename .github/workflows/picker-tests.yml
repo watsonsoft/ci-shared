@@ -1,10 +1,13 @@
-# Seam 2: the runner picker's decision against saved runner-list responses.
+# Seam 2: the runner picker's decision against saved runner-list responses, and the repo's lint.
+# The gate workflow (.artisan-agent/config.yml ci_gate.workflow): dispatched after each merge in a run.
 name: Picker tests
+run-name: Picker tests (${{ github.event_name }})
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,3 +19,21 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: picker/tests/test-decide.sh
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+    steps:
+      - uses: actions/checkout@v5
+      # ShellCheck ships with ubuntu-latest; actionlint is fetched at a pinned version.
+      - name: Install actionlint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$ACTIONLINT_VERSION" -R rhysd/actionlint -p "actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -O - \
+            | tar -xz -C "$RUNNER_TEMP" actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: shellcheck --version | head -2 && actionlint --version | head -1
+      - run: scripts/lint.sh

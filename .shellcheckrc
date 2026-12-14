@@ -1,0 +1,4 @@
+# ShellCheck for ci-shared (CODING_STANDARDS.md, Checks): default rules, plus two that catch failures hidden from set -e.
+enable=check-set-e-suppressed
+enable=check-extra-masked-returns
+external-sources=true

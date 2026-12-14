@@ -1,0 +1,10 @@
+# actionlint for ci-shared (CODING_STANDARDS.md, Checks).
+self-hosted-runner:
+  labels:
+    - home-wsl   # the runner pool (GLOSSARY.md)
+paths:
+  .github/workflows/runner-picker.yml:
+    ignore:
+      # job.workflow_repository, job.workflow_sha and job.workflow_ref are real (reusable workflows read their own
+      # source with them) but newer than actionlint's context schema.
+      - 'property "workflow_(repository|sha|ref)" is not defined'

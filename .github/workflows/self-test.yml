@@ -80,7 +80,7 @@ jobs:
           GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
           OVERRUN_RUNNER: ${{ needs.memory-guard.outputs.runner }}
         run: |
-          for i in $(seq 1 12); do
+          for _ in $(seq 1 12); do
             runners=$(gh api orgs/watsonsoft/actions/runners --paginate --jq '.runners[] | select(any(.labels[]; .name == "home-wsl")) | "\(.name) \(.status)"')
             offline=$(grep -v ' online$' <<<"$runners" || true)
             [ -z "$offline" ] && break
