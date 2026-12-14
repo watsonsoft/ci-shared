@@ -77,4 +77,4 @@ The fallback is `ubuntu-latest` for a public repo and Ubicloud for a private one
 
 **The probe deadline** is how long the re-check waits for probes to start: `probe_wait_minutes` in [`settings.json`](settings.json) on `main`, overridden for one repo by its variable `CI_PROBE_WAIT_MINUTES`, else 3. A value that isn't a whole number of minutes from 1 to 30 gives 3, and the job summary says why. A key whose probe hasn't started by then moves to the fallback, latest keys first, and the summary says which moved and why.
 
-**Tests**: `picker/tests/test-decide.sh` runs the decision against saved runner-list responses in `picker/tests/responses/`. [`sample-caller.yml`](.github/workflows/sample-caller.yml) runs the picker for real on every push and pull request.
+**Tests**: `picker/tests/test-decide.sh` runs the decision against saved runner-list responses in `picker/tests/responses/`, and the re-check against saved probe-run job lists in `picker/tests/jobs/`. [`sample-caller.yml`](.github/workflows/sample-caller.yml) runs the picker for real on every push and pull request.

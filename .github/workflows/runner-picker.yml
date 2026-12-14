@@ -181,8 +181,9 @@ jobs:
             *) ref=main ;;
           esac
           minutes=$(sed -n 's/^probe_wait_minutes=//p' <<<"$DECISION")
-          # Probes let go by themselves 5 minutes after the re-check's latest end, should it not cancel.
-          hold_until=$(( $(date +%s) + (minutes + 5) * 60 ))
+          # Probes let go by themselves 10 minutes after the deadline, should the re-check not cancel;
+          # the margin covers the re-check's wait for its own runner.
+          hold_until=$(( $(date +%s) + (minutes + 10) * 60 ))
           error=''
           if [ -z "$PROBE_TOKEN" ]; then
             error="CI_SHARED_PROBE_TOKEN isn't set in this repo"
@@ -267,6 +268,11 @@ jobs:
             [ "$(date +%s)" -lt "$end" ] || break
             sleep 10
           done
+          # A probe run never listed is one the re-check couldn't see, not a pool with no room.
+          if [ "$PROBES" != '[]' ] && [ -z "$PROBE_RUN_ERROR" ] && [ -z "$run_id" ] && ! grep -qx 'settled=true' "$tmp/out"; then
+            .ci-shared/picker/recheck.sh --decision "$tmp/decision" --probe-id "$PROBE_ID" \
+              --states-error "the probe run (Probes $PROBE_ID) wasn't listed within $minutes minutes" > "$tmp/out"
+          fi
           cat "$tmp/out" >> "$GITHUB_OUTPUT"
           # The re-check has decided: cancel the probe run, so its probes let go of their runners
           # and any still queued never start.
@@ -274,11 +280,11 @@ jobs:
           if [ "$PROBES" != '[]' ] && [ -z "$PROBE_RUN_ERROR" ]; then
             [ -n "$run_id" ] || run_id=$(find_run "$PROBE_TOKEN" 2> /dev/null) || run_id=''
             if [ -z "$run_id" ]; then
-              cancelled="couldn't find the probe run (Probes $PROBE_ID) to cancel it, so its probes let go by themselves within 5 minutes"
+              cancelled="couldn't find the probe run (Probes $PROBE_ID) to cancel it, so its probes let go by themselves within 10 minutes"
             elif GH_TOKEN=$PROBE_TOKEN gh api -X POST "repos/$CI_SHARED/actions/runs/$run_id/cancel" > /dev/null 2> "$tmp/cancel.err"; then
               cancelled=ok
             else
-              cancelled="couldn't cancel the probe run ($(errline "$tmp/cancel.err")), so its probes let go by themselves within 5 minutes"
+              cancelled="couldn't cancel the probe run ($(errline "$tmp/cancel.err")), so its probes let go by themselves within 10 minutes"
             fi
           fi
           cat "$tmp/out"
