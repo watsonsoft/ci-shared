@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The runner picker's decision (ADR 0004 in the owner's pc-hardening repo).
+# The runner picker's decision (docs/adr/0001).
 #
 #   1. A fork pull request or a deploy job goes to the fallback runner.
 #   2. A forced choice (for validating a repo) is followed.
