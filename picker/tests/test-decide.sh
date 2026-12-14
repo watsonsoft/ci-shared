@@ -176,7 +176,7 @@ check_plan "no --jobs -> empty plan" "{}" none "" \
   -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json"
 check "with --jobs, runner keeps its meaning (idle pool -> pool)" "$POOL" "idle" \
   -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json" --jobs "a b c"
-for bad in "a a" "a.b" "1a" "a;b"; do
+for bad in "a a" "Lint lint" "a.b" "1a" "a;b"; do
   if "$decide" "${pub[@]}" --runners "$R/idle.json" --jobs "$bad" >/dev/null 2>&1; then
     fail=$((fail + 1)); echo "FAIL --jobs '$bad' is accepted"
   else pass=$((pass + 1)); echo "ok   --jobs '$bad' is refused"; fi

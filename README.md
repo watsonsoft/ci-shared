@@ -52,7 +52,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick.outputs.plan).e2e }}
 ```
 
-A key is a job key as GitHub writes one (a letter or `_`, then letters, digits, `-` or `_`), named once; the picker fails on any other. With overflow mode on and some pool runners idle, the first k keys go to the pool, k being the number of idle pool runners, and the rest go to the fallback. In every other case each key goes where `runner` points: all to the pool when overflow mode is off (busy runners are waited for) or the caller forces the pool, and all to the fallback for a fork pull request, a deploy, `force: fallback`, or a pool that is offline or whose status is unreadable. The job summary lists each key's runner and why. Without `jobs`, `plan` is `{}`. A matrix job takes one key per shard, so shards can split between the pool and the fallback.
+A key is a job key as GitHub writes one: a letter or `_`, then letters, digits, `-` or `_`. Each key may appear once, ignoring case, and the picker fails on any other list. With overflow mode on and some pool runners idle, the first k keys go to the pool, k being the number of idle pool runners, and the rest go to the fallback, so a matrix job's shards can split between the two. In every other case each key goes where `runner` points. That is the pool when overflow mode is off (busy runners are waited for) or the caller forces the pool. It is the fallback for a fork pull request, a deploy, `force: fallback`, or a pool that is offline or whose status is unreadable. The job summary lists each key's runner and why. Without `jobs`, `plan` is `{}`.
 
 **The status token** `RUNNER_STATUS_TOKEN` is a fine-grained token for the `watsonsoft` organization with two permissions:
 

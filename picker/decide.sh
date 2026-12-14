@@ -57,15 +57,16 @@ while [ $# -gt 0 ]; do
 done
 case $force in ''|pool|fallback) ;; *) echo "decide.sh: --force must be pool or fallback, not '$force'" >&2; exit 2 ;; esac
 
-# The plan's keys: job keys as GitHub allows them, each once. A bad key is the caller's mistake: refuse it.
+# The plan's keys: job keys as GitHub allows them, each once. GitHub reads keys without regard to case,
+# so Lint and lint are the same key. A bad key is the caller's mistake: refuse it.
 read -r -d '' -a keys <<<"$jobs" || true
 declare -A seen=()
 for key in ${keys[@]+"${keys[@]}"}; do
   if ! [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]; then
     echo "decide.sh: --jobs key '$key' isn't a job key (a letter or _, then letters, digits, - or _)" >&2; exit 2
   fi
-  if [ -n "${seen[$key]:-}" ]; then echo "decide.sh: --jobs names '$key' twice" >&2; exit 2; fi
-  seen[$key]=1
+  if [ -n "${seen[${key,,}]:-}" ]; then echo "decide.sh: --jobs names '$key' twice (keys ignore case)" >&2; exit 2; fi
+  seen[${key,,}]=1
 done
 
 # ci-shared's settings file, if it's JSON. Missing or not JSON: unreadable.
@@ -158,11 +159,11 @@ registered=$(jq --arg label "$POOL_LABEL" '[.runners[] | select(any(.labels[]; .
 [ "$online" -eq 0 ] && to_fallback "the pool is offline (0 of $registered pool runners online)"
 if [ "$idle" -gt 0 ] && [ "$overflow" = on ]; then
   choose pool "$idle of $online pool runners idle" "$idle" \
-    "one of the $idle idle pool runners ($idle of $online idle)" \
+    "one of the $idle idle pool runners (of $online online)" \
     "$idle of $online pool runners idle and overflow mode on ($overflow_from), so only the first $idle jobs get the pool; fallback is $fallback_name"
 fi
 [ "$idle" -gt 0 ] && choose pool "$idle of $online pool runners idle" "" \
-  "$idle of $online pool runners idle; every job goes to the pool and waits for a runner if none is free (overflow mode off ($overflow_from))"
+  "$idle of $online pool runners idle; with overflow mode off ($overflow_from), every job goes to the pool and waits for a runner if none is free"
 if [ "$overflow" = on ]; then
   to_fallback "all $online pool runners busy and overflow mode on ($overflow_from)"
 fi
