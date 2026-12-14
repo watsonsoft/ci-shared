@@ -3,13 +3,33 @@
 #   jobs:
 #     pick:
 #       uses: watsonsoft/ci-shared/.github/workflows/runner-picker.yml@v1    # v1 moves to each v1.x.y
-#       secrets: inherit                      # passes RUNNER_STATUS_TOKEN
+#       secrets: inherit                      # passes RUNNER_STATUS_TOKEN and CI_SHARED_PROBE_TOKEN
 #     test:
 #       needs: pick
 #       runs-on: ${{ fromJSON(needs.pick.outputs.runner) }}
 #     deploy:                                 # deploy jobs never run on the pool
 #       needs: pick
 #       runs-on: ${{ fromJSON(needs.pick.outputs.fallback) }}
+#
+# A caller with several jobs can name them, in priority order, and read each job's runner from the
+# routing plan (docs/adr/0003):
+#
+#     pick:
+#       uses: watsonsoft/ci-shared/.github/workflows/runner-picker.yml@v1
+#       with:
+#         jobs: lint unit e2e
+#     lint:
+#       needs: pick
+#       runs-on: ${{ fromJSON(needs.pick.outputs.plan).lint }}
+#
+# With overflow mode on, the first k jobs get the pool, k being the idle pool runners, and the rest
+# the fallback. Otherwise every job goes where runner points. Before it answers, a plan with keys on
+# the pool (unless the caller forced it) is confirmed by probes: the pick starts a run of ci-shared's
+# probe.yml with one probe per pool key, and the re-check, off the pool, waits up to the deadline for them to start, moves to the fallback the
+# keys whose probes didn't, and cancels the probe run (docs/adr/0003). With overflow mode off, late
+# keys move only if a fresh runner list shows the pool offline; a busy pool is waited for.
+# A caller without jobs is a one-job plan: one probe, and runner, pool and reason come from the
+# re-check.
 #
 # The rule lives in picker/decide.sh: a fork pull request or a deploy job goes to the fallback;
 # otherwise the pool when any pool runner is online (the job waits if all are busy, unless overflow
@@ -40,23 +60,33 @@ on:
         description: pool or fallback, to validate a repo on one path. A fork pull request or deploy still gets the fallback.
         type: string
         default: ''
+      jobs:
+        description: The caller's job keys, space-separated, most important first; each gets a runner in the plan output. With overflow mode on, the first ones get the idle pool runners.
+        type: string
+        default: ''
     secrets:
       RUNNER_STATUS_TOKEN:
-        description: Fine-grained token with organization "Self-hosted runners read". Without it the job gets the fallback.
+        description: 'Fine-grained token with organization "Self-hosted runners: read" (without it the job gets the fallback) and repository "Actions: read" (without it the re-check keeps the plan as picked).'
+        required: false
+      CI_SHARED_PROBE_TOKEN:
+        description: 'Fine-grained token for watsonsoft/ci-shared only, with repository "Actions: read and write", to start and cancel the probe run. Without it the re-check keeps the plan as picked and warns.'
         required: false
     outputs:
       runner:
         description: The runner for fromJSON in runs-on.
-        value: ${{ jobs.pick.outputs.runner }}
+        value: ${{ jobs.recheck.outputs.runner }}
       fallback:
         description: The fallback runner for fromJSON in runs-on, for deploy jobs.
-        value: ${{ jobs.pick.outputs.fallback }}
+        value: ${{ jobs.recheck.outputs.fallback }}
       pool:
         description: "'true' when the jobs go to the pool."
-        value: ${{ jobs.pick.outputs.pool }}
+        value: ${{ jobs.recheck.outputs.pool }}
       reason:
         description: Why.
-        value: ${{ jobs.pick.outputs.reason }}
+        value: ${{ jobs.recheck.outputs.reason }}
+      plan:
+        description: "The routing plan: JSON mapping each key in jobs to its runner, for fromJSON(needs.pick.outputs.plan).<key> in runs-on. {} without jobs."
+        value: ${{ jobs.recheck.outputs.plan }}
 
 permissions:
   contents: read
@@ -68,10 +98,11 @@ jobs:
     runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     outputs:
-      runner: ${{ steps.decide.outputs.runner }}
-      fallback: ${{ steps.decide.outputs.fallback }}
-      pool: ${{ steps.decide.outputs.pool }}
-      reason: ${{ steps.decide.outputs.reason }}
+      decision: ${{ steps.decide.outputs.decision }}
+      plan: ${{ steps.decide.outputs.plan }}
+      probes: ${{ steps.decide.outputs.probes }}
+      probe_id: ${{ steps.decide.outputs.probe_id }}
+      probe_run_error: ${{ steps.probes.outputs.probe_run_error }}
     steps:
       # The decision script at exactly the version the caller pinned.
       - name: Fetch the decision script
@@ -97,8 +128,9 @@ jobs:
           OLD_SIZE_INPUT: ${{ inputs.fallback-size }}
           REPO_SIZE: ${{ vars.CI_FALLBACK_SIZE }}
           FORCE: ${{ inputs.force }}
+          JOBS: ${{ inputs.jobs }}
           REPO_OVERFLOW: ${{ vars.CI_OVERFLOW }}
-          PICKER: ${{ job.workflow_ref }}
+          REPO_PROBE_WAIT: ${{ vars.CI_PROBE_WAIT_MINUTES }}
         run: |
           tmp=$RUNNER_TEMP/picker; mkdir -p "$tmp"
           # Overflow mode from main, not the pinned version. Unreadable leaves no file: off.
@@ -110,7 +142,7 @@ jobs:
           done
           args=(--visibility "$VISIBILITY" --fork "$FORK" --deploy "$DEPLOY"
                 --settings "$tmp/settings.json" --repo-overflow "$REPO_OVERFLOW"
-                --repo-size "$REPO_SIZE" --force "$FORCE")
+                --repo-size "$REPO_SIZE" --force "$FORCE" --jobs "$JOBS" --repo-probe-wait "$REPO_PROBE_WAIT")
           if [ -z "$STATUS_TOKEN" ]; then
             args+=(--runners-error "RUNNER_STATUS_TOKEN isn't set in this repo")
           elif GH_TOKEN=$STATUS_TOKEN gh api "orgs/$ORG/actions/runners?per_page=100" > "$tmp/runners.json" 2> "$tmp/runners.err"; then
@@ -120,15 +152,188 @@ jobs:
           fi
           [ -z "$OLD_SIZE_INPUT" ] || echo "::warning title=Runner picker::the fallback-size input is ignored since v1.1.0; set the repo variable CI_FALLBACK_SIZE instead"
           .ci-shared/picker/decide.sh "${args[@]}" > "$tmp/out"
+          cat "$tmp/out"
+          # The whole decision goes to the re-check, which gives the picker's outputs. The probe id
+          # names this call's probe run and its probes.
+          {
+            grep -E '^(plan|probes)=' "$tmp/out"
+            echo "probe_id=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+            echo "decision<<PICKER_DECISION"
+            cat "$tmp/out"
+            echo "PICKER_DECISION"
+          } >> "$GITHUB_OUTPUT"
+
+      # One probe per key the plan puts on the pool, in a run of ci-shared's probe.yml (decide.sh
+      # lists none for a fork pull request, a deploy or a forced choice).
+      - name: Start the probe run
+        id: probes
+        if: steps.decide.outputs.probes != '[]'
+        env:
+          PROBE_TOKEN: ${{ secrets.CI_SHARED_PROBE_TOKEN }}
+          CI_SHARED: ${{ job.workflow_repository }}
+          PICKER: ${{ job.workflow_ref }}
+          PROBES: ${{ steps.decide.outputs.probes }}
+          PROBE_ID: ${{ steps.decide.outputs.probe_id }}
+          DECISION: ${{ steps.decide.outputs.decision }}
+        run: |
+          # probe.yml at the caller's pinned branch or tag; a dispatch can't take a commit or a pull
+          # request's merge ref, so those use main.
+          ref=${PICKER#*@}
+          case $ref in
+            refs/heads/*|refs/tags/*) ref=${ref#refs/*/} ;;
+            *) ref=main ;;
+          esac
+          minutes=$(sed -n 's/^probe_wait_minutes=//p' <<<"$DECISION")
+          # Probes let go by themselves 10 minutes after the deadline, should the re-check not cancel;
+          # the margin covers the re-check's wait for its own runner.
+          hold_until=$(( $(date +%s) + (minutes + 10) * 60 ))
+          error=''
+          if [ -z "$PROBE_TOKEN" ]; then
+            error="CI_SHARED_PROBE_TOKEN isn't set in this repo"
+          elif ! GH_TOKEN=$PROBE_TOKEN gh workflow run probe.yml -R "$CI_SHARED" --ref "$ref" \
+                 -f probe_id="$PROBE_ID" -f keys="$PROBES" -f hold_until="$hold_until" 2> "$RUNNER_TEMP/probe.err"; then
+            error=$(head -c 300 "$RUNNER_TEMP/probe.err" | tr '\n' ' ' | sed 's/ *$//')
+            error=${error:-gh workflow run failed}
+          fi
+          echo "probe_run_error=$error" >> "$GITHUB_OUTPUT"
+          if [ -n "$error" ]; then echo "Couldn't start the probe run: $error"
+          else echo "Started probe.yml on $CI_SHARED@$ref: Probes $PROBE_ID for $PROBES."; fi
+
+  # The re-check: waits up to the deadline for the probes to start, gives the picker's outputs
+  # (picker/recheck.sh) and cancels the probe run. Off the pool, like the pick.
+  recheck:
+    name: Re-check
+    needs: pick
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 35
+    outputs:
+      runner: ${{ steps.recheck.outputs.runner }}
+      fallback: ${{ steps.recheck.outputs.fallback }}
+      pool: ${{ steps.recheck.outputs.pool }}
+      reason: ${{ steps.recheck.outputs.reason }}
+      plan: ${{ steps.recheck.outputs.plan }}
+    steps:
+      - name: Fetch the decision script
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: picker
+          path: .ci-shared
+          persist-credentials: false
+
+      - name: Re-check
+        id: recheck
+        env:
+          STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          PROBE_TOKEN: ${{ secrets.CI_SHARED_PROBE_TOKEN }}
+          CI_SHARED: ${{ job.workflow_repository }}
+          ORG: ${{ github.repository_owner }}
+          DECISION: ${{ needs.pick.outputs.decision }}
+          PROBES: ${{ needs.pick.outputs.probes }}
+          PROBE_ID: ${{ needs.pick.outputs.probe_id }}
+          PROBE_RUN_ERROR: ${{ needs.pick.outputs.probe_run_error }}
+          OLD_SIZE_INPUT: ${{ inputs.fallback-size }}
+          PICKER: ${{ job.workflow_ref }}
+        run: |
+          tmp=$RUNNER_TEMP/picker; mkdir -p "$tmp"
+          printf '%s\n' "$DECISION" > "$tmp/decision"
+          minutes=$(sed -n 's/^probe_wait_minutes=//p' "$tmp/decision")
+          end=$(( $(date +%s) + minutes * 60 ))
+          errline() { head -c 300 "$1" | tr '\n' ' ' | sed 's/ *$//'; }
+          # The probe run's id, found by its name; empty while it isn't listed yet.
+          find_run() { # find_run TOKEN
+            local runs
+            runs=$(GH_TOKEN=$1 gh api "repos/$CI_SHARED/actions/workflows/probe.yml/runs?event=workflow_dispatch&per_page=100") || return 1
+            jq -r --arg name "Probes $PROBE_ID" '[.workflow_runs[] | select(.display_title == $name)][0].id // empty' <<<"$runs"
+          }
+          run_id=''
+          # Poll the probe run's job states until nothing more can change or the deadline passes.
+          while :; do
+            args=(--decision "$tmp/decision" --probe-id "$PROBE_ID")
+            if [ "$PROBES" = '[]' ]; then :
+            elif [ -n "$PROBE_RUN_ERROR" ]; then
+              args+=(--probe-run-error "$PROBE_RUN_ERROR")
+            elif [ -z "$run_id" ] && ! run_id=$(find_run "$STATUS_TOKEN" 2> "$tmp/jobs.err"); then
+              run_id=''
+              args+=(--states-error "$(errline "$tmp/jobs.err")")
+            elif [ -z "$run_id" ]; then
+              echo '{"jobs": []}' > "$tmp/jobs.json"
+              args+=(--states "$tmp/jobs.json")
+            elif GH_TOKEN=$STATUS_TOKEN gh api --paginate --jq '.jobs[]' \
+                   "repos/$CI_SHARED/actions/runs/$run_id/jobs?per_page=100" > "$tmp/jobs.ndjson" 2> "$tmp/jobs.err"; then
+              jq -s '{jobs: .}' "$tmp/jobs.ndjson" > "$tmp/jobs.json"
+              args+=(--states "$tmp/jobs.json")
+            else
+              args+=(--states-error "$(errline "$tmp/jobs.err")")
+            fi
+            .ci-shared/picker/recheck.sh "${args[@]}" > "$tmp/out"
+            grep -qx 'settled=true' "$tmp/out" && break
+            [ "$(date +%s)" -lt "$end" ] || break
+            sleep 10
+          done
+          # A probe run never listed is one the re-check couldn't see, not a pool with no room.
+          if [ "$PROBES" != '[]' ] && [ -z "$PROBE_RUN_ERROR" ] && [ -z "$run_id" ] && ! grep -qx 'settled=true' "$tmp/out"; then
+            .ci-shared/picker/recheck.sh --decision "$tmp/decision" --probe-id "$PROBE_ID" \
+              --states-error "the probe run (Probes $PROBE_ID) wasn't listed within $minutes minutes" > "$tmp/out"
+          fi
+          # Probes still late with nothing settled or warned: overflow mode off decides on a fresh
+          # runner list (recheck.sh reads it only then).
+          if grep -qx 'overflow=off' "$tmp/out" && grep -qx 'settled=false' "$tmp/out" && grep -qx 'warning=' "$tmp/out"; then
+            if GH_TOKEN=$STATUS_TOKEN gh api "orgs/$ORG/actions/runners?per_page=100" > "$tmp/runners.json" 2> "$tmp/runners.err"; then
+              args+=(--runners "$tmp/runners.json")
+            else
+              args+=(--runners-error "$(errline "$tmp/runners.err")")
+            fi
+            .ci-shared/picker/recheck.sh "${args[@]}" > "$tmp/out"
+          fi
           cat "$tmp/out" >> "$GITHUB_OUTPUT"
+          # The re-check has decided: cancel the probe run, so its probes let go of their runners
+          # and any still queued never start.
+          cancelled=''
+          if [ "$PROBES" != '[]' ] && [ -z "$PROBE_RUN_ERROR" ]; then
+            [ -n "$run_id" ] || run_id=$(find_run "$PROBE_TOKEN" 2> /dev/null) || run_id=''
+            if [ -z "$run_id" ]; then
+              cancelled="couldn't find the probe run (Probes $PROBE_ID) to cancel it, so its probes let go by themselves within 10 minutes"
+            elif GH_TOKEN=$PROBE_TOKEN gh api -X POST "repos/$CI_SHARED/actions/runs/$run_id/cancel" > /dev/null 2> "$tmp/cancel.err"; then
+              cancelled=ok
+            else
+              cancelled="couldn't cancel the probe run ($(errline "$tmp/cancel.err")), so its probes let go by themselves within 10 minutes"
+            fi
+          fi
           cat "$tmp/out"
           get() { sed -n "s/^$1=//p" "$tmp/out"; }
+          [ -z "$(get warning)" ] || echo "::warning title=Runner picker::$(get warning)"
+          [ -z "$cancelled" ] || [ "$cancelled" = ok ] || echo "::warning title=Runner picker::the re-check $cancelled"
+          probe_run=''
+          [ -z "$run_id" ] || probe_run="[probe run]($GITHUB_SERVER_URL/$CI_SHARED/actions/runs/$run_id)"
           {
             if [ "$(get pool)" = true ]; then echo "### Runner: the pool"; else echo "### Runner: fallback $(get runner)"; fi
             echo
             echo "$(get reason)."
+            if [ -n "$(get recheck)" ]; then
+              echo
+              echo "Re-check: $(get recheck)${probe_run:+ (the $probe_run)}."
+            fi
+            if [ -n "$(get warning)" ]; then
+              echo
+              echo "Warning: the re-check $(get warning)."
+            fi
+            if [ -n "$cancelled" ] && [ "$cancelled" != ok ]; then
+              echo
+              echo "Warning: the re-check $cancelled."
+            fi
             echo
-            echo "runs-on: \`$(get runner)\` · fallback: $(get fallback_size) · overflow mode: $(get overflow) · picker: \`$PICKER\`"
+            line="runs-on: \`$(get runner)\` · fallback: $(get fallback_size) · overflow mode: $(get overflow)"
+            [ "$PROBES" = '[]' ] || line+=" · probe deadline: $(get probe_wait_minutes) minutes ($(get probe_wait_from))"
+            echo "$line · picker: \`$PICKER\`"
+            if [ "$(get plan)" != '{}' ]; then
+              echo
+              echo "| Job | Runner | Why |"
+              echo "| --- | --- | --- |"
+              jq -nr --argjson plan "$(get plan)" --argjson why "$(get plan_why)" '
+                $plan | to_entries[] | "| `\(.key)` | `\(.value | tojson)` | \($why[.key]) |"'
+            fi
             if [ -n "$OLD_SIZE_INPUT" ]; then
               echo
               echo "**Note:** the \`fallback-size: $OLD_SIZE_INPUT\` input is ignored since v1.1.0. Set the repo variable \`CI_FALLBACK_SIZE\` instead (the owner's \`ci-fallback-size\` command)."

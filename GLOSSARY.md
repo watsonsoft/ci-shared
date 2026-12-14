@@ -25,7 +25,7 @@ The runner picker's answer for one run: where each of the jobs the caller named 
 _Avoid_: job map, slot assignment
 
 **Probe**:
-A job that does nothing but start on the runner pool, so the runner picker can see that the pool will take one of this run's jobs before it sends the real job there.
+A job that does nothing but start on the runner pool and hold its runner, so the runner picker can see that the pool will take one of this run's jobs before it sends the real job there. Probes run in a probe run of ci-shared's `probe.yml`, separate from the caller's run.
 _Avoid_: canary, ping job
 
 **Re-check**:
