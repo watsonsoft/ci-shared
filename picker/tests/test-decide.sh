@@ -102,6 +102,86 @@ check "forced fallback, idle pool -> fallback"          "$UBICLOUD" "forced"    
 check "forced pool, pool offline -> pool (waits)"       "$POOL"     "forced"          -- "${pub[@]}"  --runners "$R/offline.json" --force pool
 check "forced pool, no status read -> pool"             "$POOL"     "forced"          -- "${pub[@]}"  --runners-error "RUNNER_STATUS_TOKEN isn't set in this repo" --force pool
 
+echo "# Routing plan: --jobs names the caller's jobs in order; plan maps each to a runner"
+# check_plan NAME EXPECTED_PLAN_JSON WHY_KEY WHY_SUBSTRING -- decide.sh arguments...
+# Compares the plan as JSON, and checks the reason given for one key.
+check_plan() {
+  local name=$1 want=$2 key=$3 why=$4; shift 5
+  local out plan reason
+  out=$("$decide" "$@" 2>&1)
+  plan=$(sed -n 's/^plan=//p' <<<"$out")
+  reason=$(sed -n 's/^plan_why=//p' <<<"$out" | jq -r --arg k "$key" '.[$k] // empty' 2>/dev/null)
+  if jq -en --argjson got "${plan:-null}" --argjson want "$want" '$got == $want' >/dev/null 2>&1 \
+     && [[ "$reason" == *"$why"* ]]; then
+    pass=$((pass + 1)); echo "ok   $name"
+  else
+    fail=$((fail + 1))
+    echo "FAIL $name"
+    echo "     want plan $want, $key's reason containing \"$why\""
+    echo "     got  plan $plan, $key's reason \"$reason\""
+    sed 's/^/     | /' <<<"$out"
+  fi
+}
+P=$POOL G=$GITHUB U=$UBICLOUD
+check_plan "overflow on, 2 idle, 3 jobs -> first 2 pool, third GitHub-hosted" \
+  "{\"lint\":$P,\"unit\":$P,\"e2e\":$G}" e2e "2 of 6 pool runners idle and overflow mode on" \
+  -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json" --jobs "lint unit e2e"
+check_plan "overflow on, 2 idle, caller order kept" \
+  "{\"e2e\":$P,\"lint\":$P,\"unit\":$U}" e2e "idle pool runner" \
+  -- "${priv[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json" --jobs "e2e lint unit"
+check_plan "overflow on, 2 idle, 2 jobs -> both pool" \
+  "{\"a\":$P,\"b\":$P}" b "idle pool runner" \
+  -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json" --jobs "a b"
+check_plan "overflow on, all busy -> every job fallback" \
+  "{\"a\":$U,\"b\":$U}" a "overflow mode on" \
+  -- "${priv[@]}" --runners "$R/all-busy.json" --settings "$S/overflow-on.json" --jobs "a b"
+check_plan "overflow off, 2 idle, 3 jobs -> every job pool" \
+  "{\"a\":$P,\"b\":$P,\"c\":$P}" c "overflow mode off" \
+  -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-off.json" --jobs "a b c"
+check_plan "overflow off, all busy -> every job pool (waits)" \
+  "{\"a\":$P,\"b\":$P}" b "waits" \
+  -- "${pub[@]}" --runners "$R/all-busy.json" --settings "$S/overflow-off.json" --jobs "a b"
+check_plan "repo overflow on overrides central off -> split" \
+  "{\"a\":$P,\"b\":$P,\"c\":$G}" c "overflow mode on (repo)" \
+  -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-off.json" --repo-overflow on --jobs "a b c"
+check_plan "forced fallback -> every job fallback" \
+  "{\"a\":$U,\"b\":$U}" b "forced onto the fallback" \
+  -- "${priv[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json" --force fallback --jobs "a b"
+check_plan "forced pool, overflow on, 2 idle -> every job pool" \
+  "{\"a\":$P,\"b\":$P,\"c\":$P}" c "forced onto the pool" \
+  -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json" --force pool --jobs "a b c"
+check_plan "fork pull request -> every job fallback" \
+  "{\"a\":$G,\"b\":$G}" a "fork" \
+  -- --visibility public --fork true --deploy false --runners "$R/idle.json" --settings "$S/overflow-on.json" --jobs "a b"
+check_plan "deploy -> every job fallback" \
+  "{\"a\":$U,\"b\":$U}" b "deploy" \
+  -- --visibility private --fork false --deploy true --runners "$R/idle.json" --force pool --jobs "a b"
+check_plan "pool offline -> every job fallback" \
+  "{\"a\":$G,\"b\":$G}" b "offline" \
+  -- "${pub[@]}" --runners "$R/offline.json" --settings "$S/overflow-off.json" --jobs "a b"
+check_plan "status unreadable (API error) -> every job fallback" \
+  "{\"a\":$U,\"b\":$U}" a "couldn't read the pool" \
+  -- "${priv[@]}" --runners "$R/forbidden.json" --settings "$S/overflow-on.json" --jobs "a b"
+check_plan "status unreadable (no token) -> every job fallback" \
+  "{\"a\":$G,\"b\":$G}" b "RUNNER_STATUS_TOKEN" \
+  -- "${pub[@]}" --runners-error "RUNNER_STATUS_TOKEN isn't set in this repo" --jobs "a b"
+check_plan "one key per matrix shard -> split by shard" \
+  "{\"test-1\":$P,\"test-2\":$P,\"test-3\":$G}" test-3 "overflow mode on" \
+  -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json" --jobs "test-1 test-2 test-3"
+check_plan "extra spaces and newlines between keys are ignored" \
+  "{\"a\":$P,\"b\":$P,\"c\":$G}" c "overflow mode on" \
+  -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json" --jobs "  a
+  b   c "
+check_plan "no --jobs -> empty plan" "{}" none "" \
+  -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json"
+check "with --jobs, runner keeps its meaning (idle pool -> pool)" "$POOL" "idle" \
+  -- "${pub[@]}" --runners "$R/idle.json" --settings "$S/overflow-on.json" --jobs "a b c"
+for bad in "a a" "Lint lint" "a.b" "1a" "a;b"; do
+  if "$decide" "${pub[@]}" --runners "$R/idle.json" --jobs "$bad" >/dev/null 2>&1; then
+    fail=$((fail + 1)); echo "FAIL --jobs '$bad' is accepted"
+  else pass=$((pass + 1)); echo "ok   --jobs '$bad' is refused"; fi
+done
+
 echo "# Outputs"
 out=$("$decide" "${priv[@]}" --runners "$R/all-busy.json" --repo-size ubicloud-standard-4)
 for want in 'choice=pool' 'pool=true' 'fallback="ubicloud-standard-4"' 'overflow=off' 'fallback_size=ubicloud-standard-4 (repo)'; do

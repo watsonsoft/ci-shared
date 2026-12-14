@@ -16,21 +16,28 @@
 # Overflow mode comes from --repo-overflow (on|off) when given, else from the settings file
 # ({"overflow": "on"}); anything unreadable counts as off.
 #
+# The routing plan (docs/adr/0003): --jobs names the caller's jobs, in order, as space-separated
+# keys. Every key follows the run's choice, except when pool runners are idle and overflow mode is
+# on: then the first k keys get the pool, k being the idle pool runners, and the rest the fallback.
+# With overflow mode off every key goes to the pool, as the run does. Without --jobs the plan is {}.
+#
 # Usage:
 #   decide.sh --visibility public|private --fork true|false --deploy true|false
 #             (--runners FILE | --runners-error MESSAGE)
 #             [--settings FILE] [--repo-overflow on|off] [--repo-size LABEL] [--force pool|fallback]
+#             [--jobs "KEY ..."]
 #
 # FILE is a response from GET /orgs/{org}/actions/runners. Pool runners carry the label home-wsl.
 # Prints GITHUB_OUTPUT lines: choice, runner (JSON for fromJSON), pool, fallback, reason, overflow,
-# fallback_size (the label and where it came from).
+# fallback_size (the label and where it came from), plan (JSON: each key to its runner) and plan_why
+# (JSON: each key to why it goes there).
 set -euo pipefail
 
 POOL_LABEL=home-wsl
 DEFAULT_SIZE=ubicloud-standard-2
 UBICLOUD_LABEL='^ubicloud-[a-z0-9]+(-[a-z0-9]+)*$'
 visibility='' fork=false deploy=false runners='' runners_error='' settings=''
-repo_overflow='' repo_size='' force=''
+repo_overflow='' repo_size='' force='' jobs=''
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -43,11 +50,24 @@ while [ $# -gt 0 ]; do
     --repo-overflow) repo_overflow=$2 ;;
     --repo-size) repo_size=$2 ;;
     --force) force=$2 ;;
+    --jobs) jobs=$2 ;;
     *) echo "decide.sh: unknown argument $1" >&2; exit 2 ;;
   esac
   shift 2
 done
 case $force in ''|pool|fallback) ;; *) echo "decide.sh: --force must be pool or fallback, not '$force'" >&2; exit 2 ;; esac
+
+# The plan's keys: job keys as GitHub allows them, each once. GitHub reads keys without regard to case,
+# so Lint and lint are the same key. A bad key is the caller's mistake: refuse it.
+read -r -d '' -a keys <<<"$jobs" || true
+declare -A seen=()
+for key in ${keys[@]+"${keys[@]}"}; do
+  if ! [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]; then
+    echo "decide.sh: --jobs key '$key' isn't a job key (a letter or _, then letters, digits, - or _)" >&2; exit 2
+  fi
+  if [ -n "${seen[${key,,}]:-}" ]; then echo "decide.sh: --jobs names '$key' twice (keys ignore case)" >&2; exit 2; fi
+  seen[${key,,}]=1
+done
 
 # ci-shared's settings file, if it's JSON. Missing or not JSON: unreadable.
 settings_ok=false
@@ -93,7 +113,13 @@ case $repo_overflow in
     fi ;;
 esac
 
-choose() { # choose pool|fallback REASON
+choose() { # choose pool|fallback REASON [POOL_KEYS POOL_WHY FALLBACK_WHY]
+  # The plan: the first POOL_KEYS keys to the pool, the rest to the fallback. By default every key
+  # follows the run's choice, for the run's reason.
+  local pool_keys=${3:-} pool_why=${4:-$2} fallback_why=${5:-$2}
+  if [ -z "$pool_keys" ]; then
+    if [ "$1" = pool ]; then pool_keys=${#keys[@]}; else pool_keys=0; fi
+  fi
   echo "choice=$1"
   if [ "$1" = pool ]; then echo "runner=$pool_runner"; echo "pool=true"
   else echo "runner=$fallback_runner"; echo "pool=false"; fi
@@ -101,6 +127,12 @@ choose() { # choose pool|fallback REASON
   echo "overflow=$overflow"
   echo "fallback_size=$size_line"
   echo "reason=$2"
+  printf '%s\n' ${keys[@]+"${keys[@]}"} | jq -crRn \
+    --argjson k "$pool_keys" --argjson pool "$pool_runner" --argjson fallback "$fallback_runner" \
+    --arg pool_why "$pool_why" --arg fallback_why "$fallback_why" '
+      [inputs | select(length > 0)] | to_entries
+      | (map({key: .value, value: (if .key < $k then $pool else $fallback end)}) | from_entries | "plan=\(tojson)"),
+        (map({key: .value, value: (if .key < $k then $pool_why else $fallback_why end)}) | from_entries | "plan_why=\(tojson)")'
   exit 0
 }
 to_fallback() { choose fallback "$1; fallback is $fallback_name"; }
@@ -125,7 +157,13 @@ read -r online idle <<<"$counts"
 registered=$(jq --arg label "$POOL_LABEL" '[.runners[] | select(any(.labels[]; .name == $label))] | length' "$runners")
 
 [ "$online" -eq 0 ] && to_fallback "the pool is offline (0 of $registered pool runners online)"
-[ "$idle" -gt 0 ] && choose pool "$idle of $online pool runners idle"
+if [ "$idle" -gt 0 ] && [ "$overflow" = on ]; then
+  choose pool "$idle of $online pool runners idle" "$idle" \
+    "one of the $idle idle pool runners (of $online online)" \
+    "$idle of $online pool runners idle and overflow mode on ($overflow_from), so only the first $idle jobs get the pool; fallback is $fallback_name"
+fi
+[ "$idle" -gt 0 ] && choose pool "$idle of $online pool runners idle" "" \
+  "$idle of $online pool runners idle; with overflow mode off ($overflow_from), every job goes to the pool and waits for a runner if none is free"
 if [ "$overflow" = on ]; then
   to_fallback "all $online pool runners busy and overflow mode on ($overflow_from)"
 fi

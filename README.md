@@ -24,7 +24,35 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick.outputs.fallback) }}
 ```
 
-Outputs: `runner` and `fallback` (JSON for `fromJSON`), `pool` (`'true'` when the jobs go to the pool) and `reason`. The picker writes its choice and the reason to its job summary.
+Outputs: `runner` and `fallback` (JSON for `fromJSON`), `pool` (`'true'` when the jobs go to the pool), `reason` and `plan` (below). The picker writes its choice and the reason to its job summary.
+
+**The routing plan.** A caller with several jobs names them in the `jobs` input, space-separated, most important first, and each job reads its runner from the `plan` output, a JSON object with one key per name:
+
+```yaml
+jobs:
+  pick:
+    uses: watsonsoft/ci-shared/.github/workflows/runner-picker.yml@v1
+    secrets: inherit
+    with:
+      jobs: lint test-1 test-2 e2e
+
+  lint:
+    needs: pick
+    runs-on: ${{ fromJSON(needs.pick.outputs.plan).lint }}
+
+  test:                         # one plan key per matrix shard
+    needs: pick
+    strategy:
+      matrix:
+        shard: [1, 2]
+    runs-on: ${{ fromJSON(needs.pick.outputs.plan)[format('test-{0}', matrix.shard)] }}
+
+  e2e:
+    needs: pick
+    runs-on: ${{ fromJSON(needs.pick.outputs.plan).e2e }}
+```
+
+A key is a job key as GitHub writes one: a letter or `_`, then letters, digits, `-` or `_`. Each key may appear once, ignoring case, and the picker fails on any other list. With overflow mode on and some pool runners idle, the first k keys go to the pool, k being the number of idle pool runners, and the rest go to the fallback, so a matrix job's shards can split between the two. In every other case each key goes where `runner` points. That is the pool when overflow mode is off (busy runners are waited for) or the caller forces the pool. It is the fallback for a fork pull request, a deploy, `force: fallback`, or a pool that is offline or whose status is unreadable. The job summary lists each key's runner and why. Without `jobs`, `plan` is `{}`.
 
 **The status token** `RUNNER_STATUS_TOKEN` is a fine-grained token for the `watsonsoft` organization with two permissions:
 
