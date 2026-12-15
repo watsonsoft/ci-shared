@@ -94,8 +94,10 @@ permissions:
 jobs:
   pick:
     name: Pick the runner
-    # The picker itself never runs on the pool: GitHub-hosted for a public repo, Ubicloud for a private one.
-    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    # The picker itself never runs on the pool. It runs GitHub-hosted for every caller, private too:
+    # its jobs take seconds, and a private caller's re-check waiting minutes for a Ubicloud machine
+    # held its probes' pool runners idle (#32).
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       decision: ${{ steps.decide.outputs.decision }}
@@ -200,11 +202,11 @@ jobs:
           else echo "Started probe.yml on $CI_SHARED@$ref: Probes $PROBE_ID for $PROBES."; fi
 
   # The re-check: waits up to the deadline for the probes to start, gives the picker's outputs
-  # (picker/recheck.sh) and cancels the probe run. Off the pool, like the pick.
+  # (picker/recheck.sh) and cancels the probe run. GitHub-hosted, like the pick.
   recheck:
     name: Re-check
     needs: pick
-    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:
       runner: ${{ steps.recheck.outputs.runner }}
