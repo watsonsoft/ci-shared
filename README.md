@@ -67,7 +67,7 @@ A key is a job key as GitHub writes one: a letter or `_`, then letters, digits, 
 2. Otherwise, if any pool runner (label `home-wsl`) is online, the pool. If every pool runner is busy the job waits for one, unless overflow mode is on: then the fallback.
 3. With the pool offline, or its status unreadable (no token, an API error), the fallback.
 
-The fallback is `ubuntu-latest` for a public repo and Ubicloud for a private one. The picker's own job runs on `ubuntu-latest` or `ubicloud-standard-2`, never the pool.
+The fallback is `ubuntu-latest` for a public repo and Ubicloud for a private one. The picker's own jobs, the pick and the re-check, run on `ubuntu-latest` for every caller, never the pool. For a private repo they use a few seconds of GitHub's included minutes, and they start without waiting for a Ubicloud machine while the probes hold pool runners (#32).
 
 **The Ubicloud size** is set centrally like overflow mode: `fallback_size` in [`settings.json`](settings.json) on `main`, which the owner sets with `ci-fallback-size <label>`. A repo variable `CI_FALLBACK_SIZE` overrides it for one repo (`ci-fallback-size <label> --repo NAME`). With neither, it's `ubicloud-standard-2`. A value that isn't a Ubicloud label gives `ubicloud-standard-2`, and the job summary says why. Jobs that must stay off the pool (deploys, Supabase jobs) use the `fallback` output, so they follow the size too. The `fallback-size` input was retired in v1.1.0: it's still accepted, ignored, and flagged in the summary.
 
